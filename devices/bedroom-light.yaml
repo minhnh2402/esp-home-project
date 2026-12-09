@@ -1,0 +1,35 @@
+substitutions:
+  name: bedroom-light
+  friendly_name: Bedroom Light
+  api_key: !secret bedroom_light_api_key
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+wifi:
+  use_address: 192.168.1.9
+  power_save_mode: none
+
+packages:
+  board: !include ../common/esp32.yaml
+  base: !include ../common/base.yaml
+
+# Add your sensors, switches, etc. below
+output:                         # the raw relay pins (not shown in HA)
+  - platform: gpio
+    pin: GPIO5
+    id: relay_1
+  - platform: gpio
+    pin: GPIO18
+    id: relay_2
+
+light:                          # what HA / HomeKit / Siri see
+  - platform: binary            # on/off light (no dimming, since it's a relay)
+    name: "Ceiling Light"       # ← choose your own names
+    output: relay_1
+    restore_mode: RESTORE_DEFAULT_OFF
+  - platform: binary
+    name: "Desk Lamp"
+    output: relay_2
+    restore_mode: RESTORE_DEFAULT_OFF

@@ -1,0 +1,42 @@
+# Shared config for EVERY device: Wi-Fi, HA API, OTA, logging.
+# Needs substitutions (defined in each device file):
+#   name, friendly_name, api_key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:                              # fallback hotspot if Wi-Fi fails
+    ssid: "${name} Fallback"
+    password: !secret ap_password
+
+captive_portal:                    # web page on the fallback hotspot
+
+api:                               # connection to Home Assistant
+  encryption:
+    key: ${api_key}                # each device has its OWN key
+
+ota:
+  - platform: esphome              # wireless firmware updates
+    encryption: {}
+    # No password: the upload is protected by the api encryption key.
+
+logger:
+  level: DEBUG
+
+time:
+  - platform: homeassistant        # clock from Home Assistant
+    id: ha_time
+
+sensor:
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: uptime
+    name: "Uptime"
+    entity_category: diagnostic
+
+button:
+  - platform: restart
+    name: "Restart"
+    entity_category: config

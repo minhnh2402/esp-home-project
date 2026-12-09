@@ -1,0 +1,3 @@
+# Pin the ESPHome version so a working build keeps working.
+# Match it to your Home Assistant ESPHome add-on version (add-on Info tab).
+esphome==2026.10.2

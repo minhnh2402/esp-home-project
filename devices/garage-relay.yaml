@@ -1,0 +1,32 @@
+# Example 2: ESP8266 + relay + physical button
+substitutions:
+  name: garage-relay
+  friendly_name: Garage Relay
+  api_key: !secret garage_relay_api_key
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  comment: "Relay on GPIO5, button on GPIO0"
+
+packages:
+  board: !include ../common/esp8266.yaml
+  base: !include ../common/base.yaml
+
+switch:
+  - platform: gpio
+    name: "Relay"
+    id: relay
+    pin: GPIO5
+    restore_mode: RESTORE_DEFAULT_OFF   # state after power loss
+
+binary_sensor:
+  - platform: gpio
+    name: "Button"
+    pin:
+      number: GPIO0
+      mode: INPUT_PULLUP
+      inverted: true                    # pressed = LOW -> ON
+    on_press:                           # runs on the ESP, works without HA
+      then:
+        - switch.toggle: relay

@@ -1,0 +1,43 @@
+# Casper air conditioner – IR controller
+# Board: ESP8266 ESP-12F IR transceiver board (Type-C, 33x33 mm)
+#   IR receiver OUT -> GPIO14   (found with continuity test)
+#   IR LED          -> GPIO4    (found with camera test)
+#   Header: GND 5V RX TX IO0 GND  (bridge IO0-GND at power-on for USB flashing)
+# Power: Type-C from a 5V >=1A charger (USB-TTL 5V is too weak for Wi-Fi + IR LED)
+substitutions:
+  name: office-ac                   # keep: Home Assistant knows the device by this
+  friendly_name: Điều hòa phòng làm việc
+  api_key: !secret office_ac_api_key
+  ir_rx_pin: GPIO14
+  ir_tx_pin: GPIO4
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+packages:
+  board: !include ../common/esp8266.yaml   # d1_mini works: same ESP-12F, 4MB flash
+  base: !include ../common/base.yaml
+  ir: !include ../common/ir.yaml
+
+# ---- Step 1: test transmitter (watch the LED with a phone camera) ----
+button:
+  - platform: template
+    name: "Test IR send"
+    on_press:
+      - remote_transmitter.transmit_nec:
+          address: 0xFB04
+          command: 0xF708
+
+# ---- Step 2: climate ----
+# Casper remote capture: 38 kHz, 9 ms/4.5 ms header, 104 bits (13 bytes),
+# first byte 0xC3 -> AUX/Electra family, same frame format as ESPHome's "ballu".
+# Fallback if ballu doesn't work: platform heatpumpir, protocol: aux (transmit only).
+climate:
+  - platform: ballu
+    name: "Điều hòa"
+    receiver_id: ir_receiver        # syncs state when the original remote is used
+    transmitter_id: ir_transmitter
+    supports_cool: true
+    supports_heat: false            # true only if the unit can heat
+    # sensor: room_temp             # add when a temperature sensor is connected

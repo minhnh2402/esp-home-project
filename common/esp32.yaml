@@ -1,0 +1,5 @@
+# Board settings for a generic ESP32 (original ESP32 chip).
+esp32:
+  variant: esp32
+  framework:
+    type: esp-idf

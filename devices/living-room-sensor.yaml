@@ -1,0 +1,18 @@
+# Example 1: ESP32 + DHT22 temperature/humidity sensor
+substitutions:
+  name: living-room-sensor
+  friendly_name: Living Room Sensor
+  api_key: !secret living_room_sensor_api_key
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  comment: "DHT22 on GPIO4"
+
+packages:
+  board: !include ../common/esp32.yaml
+  base: !include ../common/base.yaml
+  dht: !include
+    file: ../common/sensors/dht22.yaml
+    vars:
+      pin: GPIO4

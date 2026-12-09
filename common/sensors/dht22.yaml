@@ -1,0 +1,17 @@
+# Reusable DHT22 temperature + humidity sensor.
+# Include with:  vars: { pin: GPIO4 }
+sensor:
+  - platform: dht
+    pin: ${pin}
+    model: DHT22
+    update_interval: 60s
+    temperature:
+      name: "Temperature"
+      accuracy_decimals: 1
+      filters:
+        - sliding_window_moving_average:
+            window_size: 3
+            send_every: 1
+    humidity:
+      name: "Humidity"
+      accuracy_decimals: 0

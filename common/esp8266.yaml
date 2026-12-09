@@ -1,0 +1,4 @@
+# Board settings for an ESP8266 (Wemos D1 mini).
+# Change "board" for other modules, e.g. nodemcuv2, esp01_1m.
+esp8266:
+  board: d1_mini
