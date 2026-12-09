@@ -1,20 +1,26 @@
-# Reusable IR blaster block (transmitter + receiver)
-# Needs these substitutions in the device file:
-#   ir_rx_pin: receiver OUT pin   (must support interrupts; not GPIO16 on ESP8266)
-#   ir_tx_pin: IR LED driver pin  (HIGH = LED on, so not inverted)
+# Reusable IR blaster block (transmitter + receiver).
+# Include with:
+#   ir: !include
+#     file: ../common/ir.yaml
+#     vars: { rx_pin: GPIO14, tx_pin: GPIO4 }
+#
+# rx_pin: receiver OUT pin (needs interrupts: not GPIO16 on ESP8266)
+# tx_pin: IR LED driver pin (HIGH = LED on, so not inverted)
+#
+# Debugging a new remote: add  dump: all  under remote_receiver below,
+# flash, read the logs, then remove it again (it slows the main loop).
 
 remote_receiver:
   id: ir_receiver
   pin:
-    number: ${ir_rx_pin}
+    number: ${rx_pin}
     inverted: true                  # receiver output is active-LOW
     mode:
       input: true
       pullup: true
   tolerance: 35%
-  dump: all                         # shows decoded protocols in the logs; remove when done
 
 remote_transmitter:
   id: ir_transmitter
-  pin: ${ir_tx_pin}
+  pin: ${tx_pin}
   carrier_duty_percent: 50%         # 38 kHz carrier through the air

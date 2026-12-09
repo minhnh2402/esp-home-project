@@ -4,25 +4,33 @@
 #   IR LED          -> GPIO4    (found with camera test)
 #   Header: GND 5V RX TX IO0 GND  (bridge IO0-GND at power-on for USB flashing)
 # Power: Type-C from a 5V >=1A charger (USB-TTL 5V is too weak for Wi-Fi + IR LED)
+# Remote protocol: 38 kHz, 9/4.5 ms header, 104 bits, first byte 0xC3
+#   -> AUX/Electra family, handled by ESPHome's "ballu" platform.
 substitutions:
-  name: bedroom-ac                   # keep: Home Assistant knows the device by this
-  friendly_name: bedroom air conditioner
+  name: bedroom-ac                  # keep: Home Assistant knows the device by this
+  friendly_name: Bedroom AC         # English: also the HomeKit/Siri name
   api_key: !secret bedroom_ac_api_key
-  ir_rx_pin: GPIO14
-  ir_tx_pin: GPIO4
 
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  comment: "Casper AC via IR: RX GPIO14, TX GPIO4"
+
+wifi:
+  use_address: 192.168.1.3          # DHCP reservation for C4:5B:BE:F6:94:53 (mDNS fails on the build PC)
 
 packages:
   board: !include ../common/esp8266.yaml   # d1_mini works: same ESP-12F, 4MB flash
   base: !include ../common/base.yaml
-  ir: !include ../common/ir.yaml
+  ir: !include
+    file: ../common/ir.yaml
+    vars:
+      rx_pin: GPIO14
+      tx_pin: GPIO4
 
 climate:
   - platform: ballu
-    name: "Air conditioner"
+    name: None                      # entity takes the device name: climate.bedroom_ac
     receiver_id: ir_receiver        # syncs state when the original remote is used
     transmitter_id: ir_transmitter
     supports_cool: true
