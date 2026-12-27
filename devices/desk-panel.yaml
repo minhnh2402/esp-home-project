@@ -1,0 +1,1258 @@
+# Desk panel for the Waveshare ESP32-S3-Touch-LCD-4.3C (needs pet.gif in this folder)
+# Swipe left or right:  1 Claude  <->  2 Lamp + air conditioner  <->  3 PC
+
+# ---------- 1. CHANGE THESE TO MATCH YOUR HOME ----------
+substitutions:
+  # Claude Usage integration (HACS)
+  claude_session_entity: sensor.claude_usage_session_usage
+  claude_session_reset_entity: sensor.claude_usage_session_reset_time
+  claude_week_entity: sensor.claude_usage_week_usage
+  claude_week_reset_entity: sensor.claude_usage_weekly_reset_time
+  # Room
+  lamp_entity: light.tube_light   # bedroom-light.yaml, relay 2
+  ac_entity: climate.bedroom_ac                # bedroom-ac.yaml, IR
+  ac_min: "16"
+  ac_max: "30"
+  # PC: MAC address, a Ping sensor, and HASS.Agent buttons
+  pc_mac: "AA:BB:CC:DD:EE:FF"
+  pc_status_entity: binary_sensor.pc_status
+  pc_sleep_entity: button.pc_sleep
+  pc_lock_entity: button.pc_lock
+  pc_shutdown_entity: button.pc_shutdown
+  # Page slide, in milliseconds (0 = no slide)
+  slide_time: "250"
+  # Fonts, downloaded once when ESPHome builds the firmware
+  icon_font: https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webfont.ttf
+  number_font: https://cdn.jsdelivr.net/npm/@expo-google-fonts/montserrat@0.4.2/600SemiBold/Montserrat_600SemiBold.ttf
+
+esphome:
+  name: desk-panel
+  friendly_name: Desk Panel
+
+# ---------- 2. BOARD: do not change ----------
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    # Faster drawing, so swiping looks smoother
+    advanced:
+      compiler_optimization: PERF
+      execute_from_psram: true
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: y
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: y
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  # use_address: 192.168.1.x       # set after reserving an IP in the router (mDNS fails on the build PC)
+
+api:
+  encryption:
+    key: !secret desk_panel_api_key
+
+ota:
+  - platform: esphome
+    encryption:
+
+i2c:
+  id: bus
+  sda: GPIO8
+  scl: GPIO9
+  scan: true
+
+waveshare_io_ch32v003:
+  - id: expander
+    i2c_id: bus
+
+output:
+  - platform: waveshare_io_ch32v003
+    id: backlight_pwm
+    waveshare_io_ch32v003_id: expander
+    inverted: true
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Backlight
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+
+display:
+  - platform: mipi_rgb
+    model: RPI
+    id: panel
+    dimensions:
+      width: 800
+      height: 480
+    color_order: RGB
+    pclk_frequency: 16MHz
+    pclk_inverted: true
+    de_pin: GPIO5
+    pclk_pin: GPIO7
+    hsync_pin:
+      number: GPIO46
+      ignore_strapping_warning: true
+    vsync_pin:
+      number: GPIO3
+      ignore_strapping_warning: true
+    hsync_pulse_width: 4
+    hsync_back_porch: 8
+    hsync_front_porch: 8
+    vsync_pulse_width: 4
+    vsync_back_porch: 8
+    vsync_front_porch: 8
+    data_pins:
+      red: [GPIO1, GPIO2, GPIO42, GPIO41, GPIO40]
+      green: [GPIO39, GPIO0, GPIO45, GPIO48, GPIO47, GPIO21]
+      blue: [GPIO14, GPIO38, GPIO18, GPIO17, GPIO10]
+    enable_pin:
+      - waveshare_io_ch32v003: expander
+        number: 2
+        mode:
+          output: true
+    update_interval: never
+    auto_clear_enabled: false
+
+touchscreen:
+  - platform: gt911
+    id: touch
+    i2c_id: bus
+    display: panel
+    interrupt_pin: GPIO4
+    reset_pin:
+      waveshare_io_ch32v003: expander
+      number: 1
+      mode:
+        output: true
+
+# ---------- 3. DATA: Home Assistant -> screen ----------
+time:
+  - platform: homeassistant
+    id: ha_time
+
+globals:
+  - id: page            # 0 Claude, 1 room, 2 PC
+    type: int
+    initial_value: "0"
+  - id: swiping
+    type: bool
+    initial_value: "false"
+  - id: last_session
+    type: float
+    initial_value: "-1"
+  - id: ac_target
+    type: float
+    initial_value: "NAN"
+  # The cat, counted in steps of 130 ms
+  - id: cat_work       # walks while this is above 0
+    type: int
+    initial_value: "0"
+  - id: cat_awake      # sits awake while this is above 0, then sleeps
+    type: int
+    initial_value: "2300"   # 5 minutes
+  - id: cat_happy      # just been tapped
+    type: int
+    initial_value: "0"
+  - id: cat_step
+    type: int
+    initial_value: "0"
+  - id: cat_x
+    type: int
+    initial_value: "0"
+  - id: cat_dir
+    type: int
+    initial_value: "1"
+
+button:
+  - platform: wake_on_lan
+    id: wake_pc
+    name: Wake PC
+    target_mac_address: ${pc_mac}
+
+binary_sensor:
+  - platform: homeassistant
+    id: lamp_state
+    entity_id: ${lamp_entity}
+    trigger_on_initial_state: true
+    on_state:
+      - script.execute: draw_lamp
+  - platform: homeassistant
+    id: pc_state
+    entity_id: ${pc_status_entity}
+    trigger_on_initial_state: true
+    on_state:
+      - script.execute: draw_pc
+
+sensor:
+  - platform: homeassistant
+    id: claude_session
+    entity_id: ${claude_session_entity}
+    filters:
+      - filter_out: nan
+    on_value:
+      # Usage went up since the last reading: Claude is working
+      - if:
+          condition:
+            lambda: 'return id(last_session) >= 0 && x > id(last_session);'
+          then:
+            - lambda: 'id(cat_work) = 4600;'   # walk for 10 minutes
+      - lambda: 'id(last_session) = x;'
+      - lvgl.bar.update:
+          id: session_bar
+          value: !lambda return x;
+          animated: true
+      - lvgl.label.update:
+          id: session_text
+          text:
+            format: "%.0f%%"
+            args: [x]
+      - script.execute: draw_claude
+  - platform: homeassistant
+    id: claude_week
+    entity_id: ${claude_week_entity}
+    filters:
+      - filter_out: nan
+    on_value:
+      - lvgl.bar.update:
+          id: week_bar
+          value: !lambda return x;
+          animated: true
+      - lvgl.label.update:
+          id: week_text
+          text:
+            format: "%.0f%%"
+            args: [x]
+      - script.execute: draw_claude
+  - platform: homeassistant
+    id: ac_set_temp
+    entity_id: ${ac_entity}
+    attribute: temperature
+    filters:
+      - filter_out: nan
+    on_value:
+      - lambda: 'id(ac_target) = x;'
+      - lvgl.label.update:
+          id: ac_temp_text
+          text:
+            format: "%.0f°"
+            args: [x]
+  - platform: homeassistant
+    id: ac_room_temp
+    entity_id: ${ac_entity}
+    attribute: current_temperature
+    filters:
+      - filter_out: nan
+    on_value:
+      - lvgl.label.update:
+          id: ac_room_text
+          text:
+            format: "Room %.1f°C"
+            args: [x]
+
+text_sensor:
+  - platform: homeassistant
+    id: ac_mode
+    entity_id: ${ac_entity}
+    on_value:
+      - script.execute: draw_ac
+  - platform: homeassistant
+    id: session_reset
+    entity_id: ${claude_session_reset_entity}
+    on_value:
+      - script.execute: draw_resets
+  - platform: homeassistant
+    id: week_reset
+    entity_id: ${claude_week_reset_entity}
+    on_value:
+      - script.execute: draw_resets
+
+interval:
+  - interval: 130ms
+    then:
+      - lambda: |-
+          // Frames in pet.gif: 0 sit, 1 blink, 2 tail up, 3 happy, 4 worried,
+          // 5-8 walk right, 9 blink, 10-13 walk left, 14 blink, 15-18 sleep
+          int step = ++id(cat_step);
+          if (id(cat_happy) > 0) id(cat_happy)--;
+          if (id(cat_work) > 0) {
+            id(cat_work)--;
+            id(cat_awake) = 2300;             // stay up 5 minutes after work
+          } else if (id(cat_awake) > 0) {
+            id(cat_awake)--;
+          }
+          float s = id(claude_session).state, w = id(claude_week).state;
+          bool worried = s >= 90 || w >= 90;
+          bool blink = step % 28 == 0;
+          int frame;
+          const char *text;
+          if (id(cat_happy) > 0) {
+            frame = 3;
+            text = "Meow!";
+          } else if (id(cat_work) > 0) {
+            id(cat_x) += 7 * id(cat_dir);
+            if (id(cat_x) >= 56) id(cat_dir) = -1;
+            if (id(cat_x) <= -56) id(cat_dir) = 1;
+            int first = id(cat_dir) > 0 ? 5 : 10;
+            frame = blink ? first + 4 : first + step % 4;
+            text = "Working...";
+          } else if (id(cat_awake) > 0) {
+            frame = blink ? 1 : worried && step / 8 % 2 ? 4 : step / 8 % 4 == 3 ? 2 : 0;
+            text = "Taking a break";
+          } else {
+            frame = 15 + step / 7 % 4;
+            text = "Sleeping... tap to wake";
+          }
+          // Draw only when page 1 is open and still
+          static int last_frame = -1, last_x = 0;
+          static const char *last_text = nullptr;
+          if (id(swiping) || id(page) != 0) return;
+          if (frame != last_frame) {
+            id(pet_frames).set_frame(frame);
+            lv_image_set_src(id(pet), id(pet_frames).get_lv_image_dsc());
+            last_frame = frame;
+          }
+          if (id(cat_x) != last_x) {
+            lv_obj_set_style_translate_x(id(pet), id(cat_x), 0);
+            lv_obj_set_style_translate_x(id(pet_shadow), id(cat_x), 0);
+            last_x = id(cat_x);
+          }
+          if (text != last_text) {
+            lv_label_set_text(id(work_text), text);
+            last_text = text;
+          }
+  - interval: 30s
+    then:
+      - script.execute: draw_resets
+
+script:
+  # Pause all movement while the finger drags a page: more power for smooth swiping
+  - id: pause_motion
+    then:
+      - lambda: 'id(swiping) = true;'
+      - lvgl.animation.stop: [anim_lamp, anim_breeze_1, anim_breeze_2, anim_breeze_3, anim_pc]
+
+  # Then move only what is on the page you can see
+  - id: resume_motion
+    mode: restart
+    then:
+      - lambda: |-
+          id(swiping) = false;
+          if (id(page) == 1) {
+            id(draw_lamp)->execute();
+            id(draw_ac)->execute();
+          } else if (id(page) == 2) {
+            id(draw_pc)->execute();
+          }
+
+  # Dots at the bottom: the long one is the current page
+  - id: draw_dots
+    then:
+      - lambda: |-
+          lv_obj_t *dots[] = {id(dot_1), id(dot_2), id(dot_3)};
+          static const uint32_t COLOR[] = {0xFF9A6B, 0x4FD1FF, 0x9B7BFF};
+          for (int i = 0; i < 3; i++) {
+            bool here = i == id(page);
+            lv_obj_set_width(dots[i], here ? 36 : 12);
+            lv_obj_set_style_bg_color(dots[i], lv_color_hex(here ? COLOR[i] : 0x2F3A62), 0);
+          }
+
+  # Colored moon behind the cat: green = fine, amber = slow down, red = nearly at the limit
+  - id: draw_claude
+    then:
+      - lambda: |-
+          float s = id(claude_session).state, w = id(claude_week).state;
+          float top = std::max(std::isnan(s) ? 0.0f : s, std::isnan(w) ? 0.0f : w);
+          int mood = top >= 90 ? 2 : top >= 70 ? 1 : 0;
+          static const uint32_t FACE[] = {0x3DDC97, 0xFFC145, 0xFF6B6B};
+          static const char *const TEXT[] = {"Feeling great", "Slow down a bit", "Almost at the limit"};
+          auto color = lv_color_hex(FACE[mood]);
+          lv_obj_set_style_bg_color(id(moon), color, 0);
+          lv_label_set_text(id(mood_text), TEXT[mood]);
+          auto level = [](float v) { return lv_color_hex(v >= 90 ? 0xFF6B6B : v >= 70 ? 0xFFC145 : 0x3DDC97); };
+          lv_obj_set_style_bg_color(id(session_bar), level(s), LV_PART_INDICATOR);
+          lv_obj_set_style_bg_color(id(week_bar), level(w), LV_PART_INDICATOR);
+
+  # "Resets in 2h 10m" from Home Assistant's reset times (UTC)
+  - id: draw_resets
+    then:
+      - lambda: |-
+          auto now = id(ha_time).now();
+          if (!now.is_valid()) return;
+          auto show = [&](const std::string &iso, lv_obj_t *label) {
+            ESPTime t{};
+            int y, mo, d, h, mi;
+            if (sscanf(iso.c_str(), "%d-%d-%dT%d:%d", &y, &mo, &d, &h, &mi) != 5) {
+              lv_label_set_text(label, "");
+              return;
+            }
+            t.year = y; t.month = mo; t.day_of_month = d; t.hour = h; t.minute = mi;
+            t.recalc_timestamp_utc(false);
+            int left = std::max<int>(0, (t.timestamp - now.timestamp) / 60);
+            if (left >= 1440)
+              lv_label_set_text_fmt(label, "Resets in %dd %dh", left / 1440, left % 1440 / 60);
+            else
+              lv_label_set_text_fmt(label, "Resets in %dh %02dm", left / 60, left % 60);
+          };
+          show(id(session_reset).state, id(session_reset_text));
+          show(id(week_reset).state, id(week_reset_text));
+
+  - id: draw_lamp
+    then:
+      - lvgl.widget.update:
+          id: lamp_card
+          state:
+            checked: !lambda return id(lamp_state).state;
+      - if:
+          condition:
+            lambda: return id(lamp_state).state;
+          then:
+            - lvgl.label.update:
+                id: lamp_icon
+                text: "\U000F06E8"
+                text_color: 0xFFC145
+            - lvgl.label.update:
+                id: lamp_text
+                text: "On"
+            - lvgl.widget.show: lamp_halo
+            - if:
+                condition:
+                  lambda: return id(page) == 1 && !id(swiping);
+                then:
+                  - lvgl.animation.start: anim_lamp
+          else:
+            - lvgl.label.update:
+                id: lamp_icon
+                text: "\U000F0336"
+                text_color: 0x7C89B0
+            - lvgl.label.update:
+                id: lamp_text
+                text: "Off"
+            - lvgl.animation.stop: anim_lamp
+            - lvgl.widget.hide: lamp_halo
+
+  - id: draw_ac
+    then:
+      - lvgl.label.update:
+          id: ac_mode_text
+          text: !lambda |-
+            std::string m = id(ac_mode).state;
+            if (m == "fan_only") return std::string("Fan only");
+            if (m == "heat_cool") return std::string("Auto");
+            if (!m.empty()) m[0] = toupper(m[0]);
+            return m;
+      - if:
+          condition:
+            lambda: 'auto m = id(ac_mode).state; return !(m.empty() || m == "off" || m == "unavailable" || m == "unknown");'
+          then:
+            - lvgl.label.update:
+                id: ac_icon
+                text_color: 0x4FD1FF
+            - lvgl.widget.update:
+                id: ac_power
+                state:
+                  checked: true
+            - lvgl.widget.show: [breeze_1, breeze_2, breeze_3]
+            - if:
+                condition:
+                  lambda: return id(page) == 1 && !id(swiping);
+                then:
+                  - lvgl.animation.start: [anim_breeze_1, anim_breeze_2, anim_breeze_3]
+          else:
+            - lvgl.label.update:
+                id: ac_icon
+                text_color: 0x7C89B0
+            - lvgl.widget.update:
+                id: ac_power
+                state:
+                  checked: false
+            - lvgl.animation.stop: [anim_breeze_1, anim_breeze_2, anim_breeze_3]
+            - lvgl.widget.hide: [breeze_1, breeze_2, breeze_3]
+
+  # Show the new temperature at once, send it when you stop tapping
+  - id: change_temp
+    mode: restart
+    parameters:
+      step: int
+    then:
+      - lambda: |-
+          if (!std::isnan(id(ac_target)))
+            id(ac_target) = clamp<float>(id(ac_target) + step, ${ac_min}, ${ac_max});
+      - if:
+          condition:
+            lambda: return !std::isnan(id(ac_target));
+          then:
+            - lvgl.label.update:
+                id: ac_temp_text
+                text:
+                  format: "%.0f°"
+                  args: [id(ac_target)]
+            - delay: 700ms
+            - homeassistant.action:
+                action: climate.set_temperature
+                data:
+                  entity_id: ${ac_entity}
+                  temperature: !lambda return to_string((int) id(ac_target));
+
+  - id: draw_pc
+    then:
+      - if:
+          condition:
+            lambda: return id(pc_state).state;
+          then:
+            - lvgl.label.update:
+                id: pc_icon
+                text_color: 0x9B7BFF
+            - lvgl.label.update:
+                id: pc_text
+                text: "Online"
+            - lvgl.widget.show: [pc_halo, pc_eyes]
+            - lvgl.widget.hide: pc_moon
+            - if:
+                condition:
+                  lambda: return id(page) == 2 && !id(swiping);
+                then:
+                  - lvgl.animation.start: anim_pc
+          else:
+            - lvgl.label.update:
+                id: pc_icon
+                text_color: 0x7C89B0
+            - lvgl.label.update:
+                id: pc_text
+                text: "Offline"
+            - lvgl.animation.stop: anim_pc
+            - lvgl.widget.hide: [pc_halo, pc_eyes]
+            - lvgl.widget.show: pc_moon
+
+  # Short message under the PC's name, then back to its real state
+  - id: pc_message
+    mode: restart
+    parameters:
+      message: string
+    then:
+      - lvgl.label.update:
+          id: pc_text
+          text: !lambda return message;
+      - delay: 3s
+      - script.execute: draw_pc
+
+image:
+  # The cat: put pet.gif in the same folder as this file
+  - platform: animation
+    file: pet.gif
+    id: pet_frames
+    type: RGB565
+    byte_order: little_endian
+    transparency: alpha_channel
+  # First frame as a still picture: the widget needs a normal image to start with
+  - platform: file
+    file: pet.gif
+    id: pet_still
+    type: RGB565
+    byte_order: little_endian
+    transparency: alpha_channel
+
+font:
+  - file: ${icon_font}
+    id: icons_28
+    size: 28
+    bpp: 4
+    glyphs: ["\U000F0674", "\U000F04B9", "\U000F0379"]
+  - file: ${icon_font}
+    id: icons_48
+    size: 48
+    bpp: 4
+    glyphs: ["\U000F0425", "\U000F0374", "\U000F0415", "\U000F0594", "\U000F033E"]
+  - file: ${icon_font}
+    id: icons_110
+    size: 110
+    bpp: 4
+    glyphs: ["\U000F06E8", "\U000F0336", "\U000F001B", "\U000F0379"]
+  - file: ${number_font}
+    id: numbers_96
+    size: 96
+    bpp: 4
+    glyphs: "0123456789-°"
+  - file: ${number_font}
+    id: text_20
+    size: 20
+    bpp: 4
+    glyphsets: [GF_Latin_Core]
+
+# ---------- 4. SCREEN DESIGN: edit this part ----------
+lvgl:
+  id: ui
+  buffer_size: 12%
+  style_definitions:
+    - id: card
+      bg_color: 0x182042
+      bg_opa: COVER
+      radius: 28
+      border_width: 2
+      border_color: 0x2F3A62
+      shadow_width: 0
+      pad_all: 18
+      text_color: 0xFFFFFF
+      text_font: montserrat_24
+    - id: tab
+      bg_color: 0x1E2745
+      bg_opa: COVER
+      radius: 32
+      border_width: 0
+      shadow_width: 0
+      pad_all: 0
+      text_color: 0xAAB4D6
+      text_font: montserrat_24
+    - id: title
+      text_font: montserrat_24
+      text_color: 0xFFFFFF
+    - id: small
+      text_font: text_20
+      text_color: 0xAAB4D6
+    - id: plain          # invisible box or simple shape
+      border_width: 0
+      pad_all: 0
+      shadow_width: 0
+
+  # ----- Movement -----
+  animations:
+    - id: anim_lamp
+      loop: true
+      duration: 2400ms
+      timing: [round_trip, ease_in_out]
+      widgets:
+        - id: lamp_halo
+          transform_width: {from: 0, to: 18}
+          transform_height: {from: 0, to: 18}
+          bg_opa: {from: 28%, to: 12%}
+    - id: anim_pc
+      loop: true
+      duration: 2400ms
+      widgets:
+        - id: pc_halo
+          transform_width: {from: 0, to: 22}
+          transform_height: {from: 0, to: 22}
+          bg_opa: {from: 40%, to: 0%}
+    - id: anim_breeze_1
+      duration: 1600ms
+      start_delay: 0ms
+      loop: true
+      widgets:
+        - id: breeze_1
+          translate_y: {from: 0, to: 36}
+          bg_opa: {from: 90%, to: 0%}
+    - id: anim_breeze_2
+      duration: 1600ms
+      start_delay: 250ms
+      loop: true
+      widgets:
+        - id: breeze_2
+          translate_y: {from: 0, to: 36}
+          bg_opa: {from: 90%, to: 0%}
+    - id: anim_breeze_3
+      duration: 1600ms
+      start_delay: 500ms
+      loop: true
+      widgets:
+        - id: breeze_3
+          translate_y: {from: 0, to: 36}
+          bg_opa: {from: 90%, to: 0%}
+
+  # ----- Page dots, always on top -----
+  top_layer:
+    widgets:
+      - obj:
+          align: BOTTOM_MID
+          y: -18
+          width: 120
+          height: 16
+          bg_opa: TRANSP
+          styles: plain
+          clickable: false
+          scrollable: false
+          layout:
+            type: flex
+            flex_flow: ROW
+            flex_align_main: CENTER
+            flex_align_cross: CENTER
+            pad_column: 10
+          widgets:
+            - obj:
+                id: dot_1
+                styles: plain
+                clickable: false
+                width: 36
+                height: 12
+                radius: 6
+                bg_color: 0xFF9A6B
+            - obj:
+                id: dot_2
+                styles: plain
+                clickable: false
+                width: 12
+                height: 12
+                radius: 6
+                bg_color: 0x2F3A62
+            - obj:
+                id: dot_3
+                styles: plain
+                clickable: false
+                width: 12
+                height: 12
+                radius: 6
+                bg_color: 0x2F3A62
+
+  pages:
+    - id: main_page
+      bg_color: 0x0B1020
+      scrollable: false
+      widgets:
+        # Three pages side by side. They follow your finger and snap into place.
+        - tileview:
+            id: pager
+            width: 800
+            height: 480
+            bg_opa: TRANSP
+            scrollbar_mode: "OFF"
+            on_scroll_begin:
+              - script.execute: pause_motion
+            on_scroll_end:
+              - script.execute: resume_motion
+            on_value:
+              - lambda: 'id(page) = tile == id(claude_tile) ? 0 : tile == id(room_tile) ? 1 : 2;'
+              - script.execute: draw_dots
+              - script.execute: resume_motion
+            tiles:
+              # ===== PAGE 1: CLAUDE =====
+              - id: claude_tile
+                row: 0
+                column: 0
+                dir: RIGHT
+                widgets:
+                  - obj:
+                      styles: card
+                      x: 16
+                      y: 16
+                      width: 308
+                      height: 412
+                      scrollable: false
+                      on_short_click:               # pet the cat: it wakes for a minute
+                        - lambda: |-
+                            id(cat_happy) = 15;
+                            id(cat_awake) = std::max(id(cat_awake), 460);
+                      widgets:
+                        - obj:                      # moon, colored by usage
+                            id: moon
+                            styles: plain
+                            clickable: false
+                            align: CENTER
+                            y: -62
+                            width: 204
+                            height: 204
+                            radius: 102
+                            bg_color: 0x7C89B0
+                            bg_opa: 45%
+                        - obj:                      # floor
+                            styles: plain
+                            clickable: false
+                            align: CENTER
+                            y: 50
+                            width: 268
+                            height: 14
+                            radius: 7
+                            bg_color: 0x2F3A62
+                        - obj:                      # shadow under the cat
+                            id: pet_shadow
+                            styles: plain
+                            clickable: false
+                            align: CENTER
+                            y: 48
+                            width: 120
+                            height: 10
+                            radius: 5
+                            bg_color: 0x0B1020
+                        - image:
+                            id: pet
+                            src: pet_still
+                            align: CENTER
+                            y: -28
+                        - label:
+                            id: mood_text
+                            align: BOTTOM_MID
+                            y: -30
+                            text: "Waiting for data"
+                            styles: title
+                        - label:
+                            id: work_text
+                            align: BOTTOM_MID
+                            text: "Connecting..."
+                            styles: small
+                  - obj:
+                      styles: card
+                      x: 336
+                      y: 16
+                      width: 448
+                      height: 412
+                      scrollable: false
+                  - label:
+                      x: 360
+                      y: 76
+                      text: "Session"
+                      styles: title
+                  - label:
+                      id: session_reset_text
+                      styles: small
+                      x: 360
+                      y: 110
+                      text: ""
+                  - label:
+                      id: session_text
+                      align: TOP_RIGHT
+                      x: -40
+                      y: 76
+                      text: "--"
+                      text_font: montserrat_48
+                      text_color: 0xFFFFFF
+                  - bar:
+                      id: session_bar
+                      x: 360
+                      y: 150
+                      width: 400
+                      height: 24
+                      radius: 12
+                      min_value: 0
+                      max_value: 100
+                      value: 0
+                      bg_color: 0x2A3354
+                      bg_opa: COVER
+                      indicator:
+                        radius: 12
+                        bg_color: 0x3DDC97
+                  - label:
+                      x: 360
+                      y: 248
+                      text: "This week"
+                      styles: title
+                  - label:
+                      id: week_reset_text
+                      styles: small
+                      x: 360
+                      y: 282
+                      text: ""
+                  - label:
+                      id: week_text
+                      align: TOP_RIGHT
+                      x: -40
+                      y: 248
+                      text: "--"
+                      text_font: montserrat_48
+                      text_color: 0xFFFFFF
+                  - bar:
+                      id: week_bar
+                      x: 360
+                      y: 322
+                      width: 400
+                      height: 24
+                      radius: 12
+                      min_value: 0
+                      max_value: 100
+                      value: 0
+                      bg_color: 0x2A3354
+                      bg_opa: COVER
+                      indicator:
+                        radius: 12
+                        bg_color: 0x3DDC97
+              # ===== PAGE 2: LAMP + AIR CONDITIONER =====
+              - id: room_tile
+                row: 0
+                column: 1
+                dir: HOR
+                widgets:
+                  - button:
+                      id: lamp_card
+                      styles: card
+                      x: 16
+                      y: 16
+                      width: 248
+                      height: 412
+                      checked:
+                        bg_color: 0x39301F
+                        border_color: 0xFFC145
+                      on_short_click:
+                        - homeassistant.action:
+                            action: light.toggle
+                            data:
+                              entity_id: ${lamp_entity}
+                      widgets:
+                        - obj:
+                            id: lamp_halo
+                            hidden: true
+                            styles: plain
+                            clickable: false
+                            align: CENTER
+                            y: -46
+                            width: 158
+                            height: 158
+                            radius: 100
+                            bg_color: 0xFFC145
+                            bg_opa: 28%
+                        - label:
+                            id: lamp_icon
+                            align: CENTER
+                            y: -46
+                            text: "\U000F0336"
+                            text_font: icons_110
+                            text_color: 0x7C89B0
+                        - label:
+                            align: BOTTOM_MID
+                            y: -34
+                            text: "Lamp"
+                            styles: title
+                        - label:
+                            id: lamp_text
+                            align: BOTTOM_MID
+                            text: "--"
+                            styles: small
+                  - obj:
+                      styles: card
+                      x: 276
+                      y: 16
+                      width: 508
+                      height: 412
+                      scrollable: false
+                  - label:
+                      id: ac_icon
+                      x: 306
+                      y: 84
+                      text: "\U000F001B"
+                      text_font: icons_110
+                      text_color: 0x7C89B0
+                  - obj:
+                      id: breeze_1
+                      hidden: true
+                      x: 330
+                      y: 186
+                      width: 8
+                      height: 34
+                      radius: 4
+                      border_width: 0
+                      bg_color: 0x4FD1FF
+                  - obj:
+                      id: breeze_2
+                      hidden: true
+                      x: 357
+                      y: 186
+                      width: 8
+                      height: 34
+                      radius: 4
+                      border_width: 0
+                      bg_color: 0x4FD1FF
+                  - obj:
+                      id: breeze_3
+                      hidden: true
+                      x: 384
+                      y: 186
+                      width: 8
+                      height: 34
+                      radius: 4
+                      border_width: 0
+                      bg_color: 0x4FD1FF
+                  - label:
+                      x: 440
+                      y: 56
+                      text: "Air conditioner"
+                      styles: title
+                  - label:
+                      id: ac_mode_text
+                      x: 440
+                      y: 90
+                      text: "--"
+                      styles: small
+                  - label:
+                      id: ac_temp_text
+                      x: 436
+                      y: 130
+                      width: 200
+                      text: "--"
+                      text_font: numbers_96
+                      text_color: 0xFFFFFF
+                  - label:
+                      id: ac_room_text
+                      x: 440
+                      y: 240
+                      text: ""
+                      styles: small
+                  - button:
+                      id: ac_power
+                      styles: tab
+                      x: 680
+                      y: 50
+                      width: 80
+                      height: 80
+                      radius: 40
+                      bg_color: 0x2F3A62
+                      checked:
+                        bg_color: 0x4FD1FF
+                        text_color: 0x0B1020
+                      on_short_click:
+                        - homeassistant.action:
+                            action: climate.toggle
+                            data:
+                              entity_id: ${ac_entity}
+                      widgets:
+                        - label:
+                            align: CENTER
+                            text: "\U000F0425"
+                            text_font: icons_48
+                  - button:
+                      styles: tab
+                      x: 300
+                      y: 316
+                      width: 224
+                      height: 84
+                      radius: 28
+                      bg_color: 0x2F3A62
+                      pressed:
+                        bg_color: 0x4FD1FF
+                      on_short_click:
+                        - script.execute:
+                            id: change_temp
+                            step: -1
+                      widgets:
+                        - label:
+                            align: CENTER
+                            text: "\U000F0374"
+                            text_font: icons_48
+                            text_color: 0xFFFFFF
+                  - button:
+                      styles: tab
+                      x: 536
+                      y: 316
+                      width: 224
+                      height: 84
+                      radius: 28
+                      bg_color: 0x2F3A62
+                      pressed:
+                        bg_color: 0x4FD1FF
+                      on_short_click:
+                        - script.execute:
+                            id: change_temp
+                            step: 1
+                      widgets:
+                        - label:
+                            align: CENTER
+                            text: "\U000F0415"
+                            text_font: icons_48
+                            text_color: 0xFFFFFF
+              # ===== PAGE 3: PC =====
+              - id: pc_tile
+                row: 0
+                column: 2
+                dir: LEFT
+                widgets:
+                  - obj:
+                      styles: card
+                      x: 16
+                      y: 16
+                      width: 248
+                      height: 412
+                      scrollable: false
+                      widgets:
+                        - obj:
+                            id: pc_halo
+                            hidden: true
+                            styles: plain
+                            align: CENTER
+                            y: -46
+                            width: 158
+                            height: 158
+                            radius: 100
+                            bg_color: 0x9B7BFF
+                        - label:
+                            id: pc_icon
+                            align: CENTER
+                            y: -42
+                            text: "\U000F0379"
+                            text_font: icons_110
+                            text_color: 0x7C89B0
+                        - obj:                      # awake: two little eyes on the monitor
+                            id: pc_eyes
+                            hidden: true
+                            styles: plain
+                            align: CENTER
+                            y: -55
+                            width: 44
+                            height: 20
+                            bg_opa: TRANSP
+                            scrollable: false
+                            widgets:
+                              - obj:
+                                  styles: plain
+                                  align: LEFT_MID
+                                  width: 10
+                                  height: 20
+                                  radius: 5
+                                  bg_color: 0xFFFFFF
+                              - obj:
+                                  styles: plain
+                                  align: RIGHT_MID
+                                  width: 10
+                                  height: 20
+                                  radius: 5
+                                  bg_color: 0xFFFFFF
+                        - label:                    # asleep: a moon
+                            id: pc_moon
+                            align: CENTER
+                            x: 66
+                            y: -104
+                            text: "\U000F0594"
+                            text_font: icons_48
+                            text_color: 0xAAB4D6
+                        - label:
+                            align: BOTTOM_MID
+                            y: -34
+                            text: "My PC"
+                            styles: title
+                        - label:
+                            id: pc_text
+                            align: BOTTOM_MID
+                            text: "--"
+                            styles: small
+                  - button:
+                      id: btn_on
+                      styles: card
+                      x: 276
+                      y: 16
+                      width: 248
+                      height: 200
+                      pressed:
+                        bg_color: 0x3DDC97
+                      on_short_click:
+                        - button.press: wake_pc
+                        - script.execute:
+                            id: pc_message
+                            message: "Waking up..."
+                      widgets:
+                        - label:
+                            align: TOP_MID
+                            y: 2
+                            text: "\U000F0425"
+                            text_font: icons_48
+                            text_color: 0x3DDC97
+                        - label:
+                            align: CENTER
+                            y: 24
+                            text: "Turn on"
+                            styles: title
+                        - label:
+                            align: BOTTOM_MID
+                            text: "Tap"
+                            styles: small
+                  - button:
+                      id: btn_sleep
+                      styles: card
+                      x: 536
+                      y: 16
+                      width: 248
+                      height: 200
+                      pressed:
+                        bg_color: 0x9B7BFF
+                      on_short_click:
+                        - homeassistant.action:
+                            action: button.press
+                            data:
+                              entity_id: ${pc_sleep_entity}
+                        - script.execute:
+                            id: pc_message
+                            message: "Going to sleep..."
+                      widgets:
+                        - label:
+                            align: TOP_MID
+                            y: 2
+                            text: "\U000F0594"
+                            text_font: icons_48
+                            text_color: 0x9B7BFF
+                        - label:
+                            align: CENTER
+                            y: 24
+                            text: "Sleep"
+                            styles: title
+                        - label:
+                            align: BOTTOM_MID
+                            text: "Tap"
+                            styles: small
+                  - button:
+                      id: btn_lock
+                      styles: card
+                      x: 276
+                      y: 228
+                      width: 248
+                      height: 200
+                      pressed:
+                        bg_color: 0x4FD1FF
+                      on_short_click:
+                        - homeassistant.action:
+                            action: button.press
+                            data:
+                              entity_id: ${pc_lock_entity}
+                        - script.execute:
+                            id: pc_message
+                            message: "Locked"
+                      widgets:
+                        - label:
+                            align: TOP_MID
+                            y: 2
+                            text: "\U000F033E"
+                            text_font: icons_48
+                            text_color: 0x4FD1FF
+                        - label:
+                            align: CENTER
+                            y: 24
+                            text: "Lock"
+                            styles: title
+                        - label:
+                            align: BOTTOM_MID
+                            text: "Tap"
+                            styles: small
+                  - button:
+                      id: btn_off
+                      styles: card
+                      x: 536
+                      y: 228
+                      width: 248
+                      height: 200
+                      pressed:
+                        bg_color: 0xFF6B6B
+                      on_long_press:
+                        - homeassistant.action:
+                            action: button.press
+                            data:
+                              entity_id: ${pc_shutdown_entity}
+                        - script.execute:
+                            id: pc_message
+                            message: "Shutting down..."
+                      widgets:
+                        - label:
+                            align: TOP_MID
+                            y: 2
+                            text: "\U000F0425"
+                            text_font: icons_48
+                            text_color: 0xFF6B6B
+                        - label:
+                            align: CENTER
+                            y: 24
+                            text: "Shut down"
+                            styles: title
+                        - label:
+                            align: BOTTOM_MID
+                            text: "Hold"
+                            styles: small

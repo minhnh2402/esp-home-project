@@ -11,6 +11,8 @@ esphome-iot/
 ├── devices/                # one YAML per physical device
 │   ├── secrets.yaml        # real secrets (git-ignored, you create it)
 │   ├── bedroom-ac.yaml     # ESP32 test board: LED + BOOT button
+│   ├── desk-panel.yaml     # ESP32-S3 4.3" touch panel: Claude usage, room, PC
+│   ├── pet.gif             # the panel's pixel cat
 │   ├── living-room-sensor.yaml
 │   └── garage-relay.yaml
 ├── common/                 # shared config, reused via `packages:`
@@ -65,6 +67,15 @@ Always activate the environment first: `source .venv/bin/activate`
 
 USB on Linux: if you get "permission denied" on `/dev/ttyUSB0`, run
 `sudo usermod -aG dialout $USER`, then log out and back in.
+
+## Desk panel
+
+Board: Waveshare ESP32-S3-Touch-LCD-4.3C.
+
+1. Add `desk_panel_api_key` to `devices/secrets.yaml`.
+2. Set your entities in section 1 of `devices/desk-panel.yaml`.
+3. First flash over USB: `./scripts/flash.sh desk-panel /dev/ttyACM0`
+4. In Home Assistant, add the device and allow it to perform Home Assistant actions.
 
 ## Firmware files
 
