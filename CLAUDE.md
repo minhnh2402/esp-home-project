@@ -67,7 +67,7 @@ Decisions already made:
 - **Animations run only on the visible page** (`start_motion`, `swipe_page`).
 - **`pet_still` is needed.** ESPHome cannot use an animated image directly as a widget's `src`,
   so the widget starts with a still picture and the code switches frames of `pet_frames`.
-- **The pet is an original pixel cat** (`pet.gif`, 19 frames). It walks while session usage is
+- **The pet is a pixel Claude mascot** (`pet.gif`, 19 frames, redrawn from the MIT-licensed LobeHub Claude Code icon). It walks while session usage is
   rising, rests for 5 minutes, then sleeps.
 - **Shut down needs a long press**, to avoid accidents.
 - Touch targets are at least 80 px, text at least 20 px. Avoid gradients: they show stripes.

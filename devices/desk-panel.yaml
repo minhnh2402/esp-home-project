@@ -275,7 +275,7 @@ interval:
   - interval: 130ms
     then:
       - lambda: |-
-          // Frames in pet.gif: 0 sit, 1 blink, 2 tail up, 3 happy, 4 worried,
+          // Frames in pet.gif (Claude mascot): 0 idle, 1 blink, 2 wave, 3 happy, 4 worried,
           // 5-8 walk right, 9 blink, 10-13 walk left, 14 blink, 15-18 sleep
           int step = ++id(cat_step);
           if (id(cat_happy) > 0) id(cat_happy)--;
