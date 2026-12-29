@@ -13,12 +13,12 @@ substitutions:
   ac_entity: climate.bedroom_ac                # bedroom-ac.yaml, IR
   ac_min: "16"
   ac_max: "30"
-  # PC: MAC address, a Ping sensor, and HASS.Agent buttons
-  pc_mac: "AA:BB:CC:DD:EE:FF"
-  pc_status_entity: binary_sensor.pc_status
-  pc_sleep_entity: button.pc_sleep
-  pc_lock_entity: button.pc_lock
-  pc_shutdown_entity: button.pc_shutdown
+  # PC: MAC address (kept in secrets.yaml) and a Ping sensor for Online/Offline
+  pc_mac: !secret pc_mac
+  pc_status_entity: binary_sensor.192_168_1_17
+  # Scene buttons on page 3: Home Assistant scripts that you create
+  scene_focus_entity: script.desk_focus
+  scene_night_entity: script.goodnight
   # Fonts, downloaded once when ESPHome builds the firmware
   icon_font: https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webfont.ttf
   number_font: https://cdn.jsdelivr.net/npm/@expo-google-fonts/montserrat@0.4.2/600SemiBold/Montserrat_600SemiBold.ttf
@@ -167,6 +167,25 @@ globals:
   - id: cat_dir
     type: int
     initial_value: "1"
+  # Pomodoro timer: phase 0 focus (25 min), 1 short break (5), 2 long break (15)
+  - id: pomo_phase
+    type: int
+    initial_value: "0"
+  - id: pomo_left      # seconds left in this phase
+    type: int
+    initial_value: "1500"
+  - id: pomo_running
+    type: bool
+    initial_value: "false"
+  - id: pomo_count     # focus sessions finished
+    type: int
+    initial_value: "0"
+  - id: arc_until      # until this time (ms) swipes are ignored: a finger is on the temperature dial
+    type: uint32_t
+    initial_value: "0"
+  - id: pomo_alert     # seconds of flashing after a phase ends
+    type: int
+    initial_value: "0"
 
 button:
   - platform: wake_on_lan
@@ -325,6 +344,33 @@ interval:
             lv_label_set_text(id(work_text), text);
             last_text = text;
           }
+  # Pomodoro clock: runs on every page, so the timer never stops when you swipe away
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(pomo_alert) > 0) id(pomo_alert)--;
+          if (!id(pomo_running)) return;
+          if (--id(pomo_left) > 0) return;
+          if (id(pomo_phase) == 0) {            // focus finished: the break starts at once
+            id(pomo_count)++;
+            id(pomo_phase) = id(pomo_count) % 4 == 0 ? 2 : 1;
+            id(pomo_left) = id(pomo_phase) == 2 ? 900 : 300;
+          } else {                              // break finished: wait for you to start focus
+            id(pomo_phase) = 0;
+            id(pomo_left) = 1500;
+            id(pomo_running) = false;
+          }
+          id(pomo_alert) = 8;
+      - if:
+          condition:
+            lambda: return id(pomo_alert) == 8 && id(page) != 2;
+          then:
+            - lvgl.tileview.select:             # show the timer when a phase ends
+                id: pager
+                row: 0
+                column: 2
+                animated: false
+      - script.execute: draw_pomo
   - interval: 30s
     then:
       - script.execute: draw_resets
@@ -357,6 +403,7 @@ script:
             id(draw_ac)->execute();
           } else if (id(page) == 2) {
             id(draw_pc)->execute();
+            id(draw_pomo)->execute();
           }
 
   # Dots at the bottom: the long one is the current page
@@ -364,7 +411,7 @@ script:
     then:
       - lambda: |-
           lv_obj_t *dots[] = {id(dot_1), id(dot_2), id(dot_3)};
-          static const uint32_t COLOR[] = {0xFF9A6B, 0x4FD1FF, 0x9B7BFF};
+          static const uint32_t COLOR[] = {0xD97757, 0xD97757, 0xD97757};
           for (int i = 0; i < 3; i++) {
             bool here = i == id(page);
             lv_obj_set_width(dots[i], here ? 36 : 12);
@@ -522,7 +569,7 @@ script:
           then:
             - lvgl.label.update:
                 id: pc_icon
-                text_color: 0x9B7BFF
+                text_color: 0xD97757
             - lvgl.label.update:
                 id: pc_text
                 text: "Online"
@@ -536,13 +583,34 @@ script:
           else:
             - lvgl.label.update:
                 id: pc_icon
-                text_color: 0x7C89B0
+                text_color: 0x6B6862
             - lvgl.label.update:
                 id: pc_text
                 text: "Offline"
             - lvgl.animation.stop: anim_pc
             - lvgl.widget.hide: [pc_halo, pc_eyes]
             - lvgl.widget.show: pc_moon
+
+  # Pomodoro screen: time, phase, progress bar, dots and button text (only when page 3 is open)
+  - id: draw_pomo
+    then:
+      - lambda: |-
+          if (id(page) != 2) return;
+          static const uint32_t COLOR[] = {0xD97757, 0x788C5D, 0x6A9BCC};   // focus, short break, long break
+          static const char *const NAME[] = {"Focus", "Short break", "Long break"};
+          static const int TOTAL[] = {1500, 300, 900};
+          int ph = id(pomo_phase), left = id(pomo_left);
+          lv_label_set_text_fmt(id(pomo_time), "%02d:%02d", left / 60, left % 60);
+          lv_label_set_text(id(pomo_phase_text), NAME[ph]);
+          lv_bar_set_value(id(pomo_bar), 100 - left * 100 / TOTAL[ph], LV_ANIM_OFF);
+          lv_obj_set_style_bg_color(id(pomo_bar), lv_color_hex(COLOR[ph]), LV_PART_INDICATOR);
+          bool flash = id(pomo_alert) > 0 && id(pomo_alert) % 2 == 0;
+          lv_obj_set_style_text_color(id(pomo_time), lv_color_hex(flash ? COLOR[ph] : 0xF0EEE6), 0);
+          int filled = (ph == 2) ? 4 : id(pomo_count) % 4;
+          lv_obj_t *dots[] = {id(pomo_dot_1), id(pomo_dot_2), id(pomo_dot_3), id(pomo_dot_4)};
+          for (int i = 0; i < 4; i++)
+            lv_obj_set_style_bg_color(dots[i], lv_color_hex(i < filled ? 0xD97757 : 0x3E3C37), 0);
+          lv_label_set_text(id(pomo_start_text), id(pomo_running) ? "Pause" : left == TOTAL[ph] ? "Start" : "Resume");
 
   # Short message under the PC's name, then back to its real state
   - id: pc_message
@@ -592,7 +660,7 @@ font:
     id: numbers_96
     size: 96
     bpp: 4
-    glyphs: "0123456789-°"
+    glyphs: "0123456789-°:"
   - file: ${number_font}
     id: text_20
     size: 20
@@ -1137,8 +1205,18 @@ lvgl:
                 column: 2
                 dir: LEFT
                 widgets:
-                  - obj:
-                      styles: card
+                  - obj:                            # warm background, same as page 1
+                      styles: plain
+                      clickable: false
+                      scrollable: false
+                      x: 0
+                      y: 0
+                      width: 800
+                      height: 480
+                      bg_color: 0x1F1E1D
+                      bg_opa: COVER
+                  - obj:                            # PC status
+                      styles: claude_card
                       x: 16
                       y: 16
                       width: 248
@@ -1149,23 +1227,25 @@ lvgl:
                             id: pc_halo
                             hidden: true
                             styles: plain
+                            clickable: false
                             align: CENTER
                             y: -46
                             width: 158
                             height: 158
                             radius: 100
-                            bg_color: 0x9B7BFF
+                            bg_color: 0xD97757
                         - label:
                             id: pc_icon
                             align: CENTER
                             y: -42
-                            text: "\U000F0379"
+                            text: "\ue560"
                             text_font: icons_110
-                            text_color: 0x7C89B0
+                            text_color: 0x6B6862
                         - obj:                      # awake: two little eyes on the monitor
                             id: pc_eyes
                             hidden: true
                             styles: plain
+                            clickable: false
                             align: CENTER
                             y: -55
                             width: 44
@@ -1179,41 +1259,42 @@ lvgl:
                                   width: 10
                                   height: 20
                                   radius: 5
-                                  bg_color: 0xFFFFFF
+                                  bg_color: 0xF0EEE6
                               - obj:
                                   styles: plain
                                   align: RIGHT_MID
                                   width: 10
                                   height: 20
                                   radius: 5
-                                  bg_color: 0xFFFFFF
+                                  bg_color: 0xF0EEE6
                         - label:                    # asleep: a moon
                             id: pc_moon
                             align: CENTER
                             x: 66
                             y: -104
-                            text: "\U000F0594"
+                            text: "\ue330"
                             text_font: icons_48
-                            text_color: 0xAAB4D6
+                            text_color: 0xB0AEA5
                         - label:
                             align: BOTTOM_MID
                             y: -34
                             text: "My PC"
-                            styles: title
+                            styles: claude_title
                         - label:
                             id: pc_text
                             align: BOTTOM_MID
                             text: "--"
-                            styles: small
+                            styles: claude_small
+                  # ----- Three quick buttons -----
                   - button:
                       id: btn_on
-                      styles: card
+                      styles: claude_card
                       x: 276
                       y: 16
-                      width: 248
-                      height: 200
+                      width: 160
+                      height: 130
                       pressed:
-                        bg_color: 0x3DDC97
+                        bg_color: 0x5A3A2E
                       on_short_click:
                         - button.press: wake_pc
                         - script.execute:
@@ -1222,115 +1303,193 @@ lvgl:
                       widgets:
                         - label:
                             align: TOP_MID
-                            y: 2
-                            text: "\U000F0425"
+                            y: -4
+                            text: "\ue3da"
                             text_font: icons_48
-                            text_color: 0x3DDC97
+                            text_color: 0xD97757
                         - label:
-                            align: CENTER
-                            y: 24
+                            align: BOTTOM_MID
+                            y: 4
                             text: "Turn on"
-                            styles: title
-                        - label:
-                            align: BOTTOM_MID
-                            text: "Tap"
-                            styles: small
+                            styles: claude_title
                   - button:
-                      id: btn_sleep
-                      styles: card
-                      x: 536
+                      id: btn_focus
+                      styles: claude_card
+                      x: 450
                       y: 16
-                      width: 248
-                      height: 200
+                      width: 160
+                      height: 130
                       pressed:
-                        bg_color: 0x9B7BFF
+                        bg_color: 0x5A3A2E
                       on_short_click:
                         - homeassistant.action:
-                            action: button.press
+                            action: script.turn_on
                             data:
-                              entity_id: ${pc_sleep_entity}
-                        - script.execute:
-                            id: pc_message
-                            message: "Going to sleep..."
+                              entity_id: ${scene_focus_entity}
                       widgets:
                         - label:
                             align: TOP_MID
-                            y: 2
-                            text: "\U000F0594"
+                            y: -4
+                            text: "\ue47c"
                             text_font: icons_48
-                            text_color: 0x9B7BFF
-                        - label:
-                            align: CENTER
-                            y: 24
-                            text: "Sleep"
-                            styles: title
+                            text_color: 0xD97757
                         - label:
                             align: BOTTOM_MID
-                            text: "Tap"
-                            styles: small
+                            y: 4
+                            text: "Focus"
+                            styles: claude_title
                   - button:
-                      id: btn_lock
-                      styles: card
+                      id: btn_night
+                      styles: claude_card
+                      x: 624
+                      y: 16
+                      width: 160
+                      height: 130
+                      pressed:
+                        bg_color: 0x5A3A2E
+                      on_short_click:
+                        - homeassistant.action:
+                            action: script.turn_on
+                            data:
+                              entity_id: ${scene_night_entity}
+                      widgets:
+                        - label:
+                            align: TOP_MID
+                            y: -4
+                            text: "\ue58e"
+                            text_font: icons_48
+                            text_color: 0xD97757
+                        - label:
+                            align: BOTTOM_MID
+                            y: 4
+                            text: "Goodnight"
+                            styles: claude_title
+                  # ----- Pomodoro timer -----
+                  - obj:
+                      styles: claude_card
                       x: 276
-                      y: 228
-                      width: 248
-                      height: 200
-                      pressed:
-                        bg_color: 0x4FD1FF
-                      on_short_click:
-                        - homeassistant.action:
-                            action: button.press
-                            data:
-                              entity_id: ${pc_lock_entity}
-                        - script.execute:
-                            id: pc_message
-                            message: "Locked"
-                      widgets:
-                        - label:
-                            align: TOP_MID
-                            y: 2
-                            text: "\U000F033E"
-                            text_font: icons_48
-                            text_color: 0x4FD1FF
-                        - label:
-                            align: CENTER
-                            y: 24
-                            text: "Lock"
-                            styles: title
-                        - label:
-                            align: BOTTOM_MID
-                            text: "Tap"
-                            styles: small
+                      y: 160
+                      width: 508
+                      height: 268
+                      scrollable: false
+                  - label:
+                      id: pomo_phase_text
+                      x: 300
+                      y: 172
+                      text: "Focus"
+                      styles: claude_title
+                  - obj:
+                      id: pomo_dot_1
+                      styles: plain
+                      clickable: false
+                      x: 664
+                      y: 180
+                      width: 16
+                      height: 16
+                      radius: 8
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                  - obj:
+                      id: pomo_dot_2
+                      styles: plain
+                      clickable: false
+                      x: 692
+                      y: 180
+                      width: 16
+                      height: 16
+                      radius: 8
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                  - obj:
+                      id: pomo_dot_3
+                      styles: plain
+                      clickable: false
+                      x: 720
+                      y: 180
+                      width: 16
+                      height: 16
+                      radius: 8
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                  - obj:
+                      id: pomo_dot_4
+                      styles: plain
+                      clickable: false
+                      x: 748
+                      y: 180
+                      width: 16
+                      height: 16
+                      radius: 8
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                  - label:
+                      id: pomo_time
+                      align: TOP_MID
+                      x: 130
+                      y: 196
+                      text: "25:00"
+                      text_font: numbers_96
+                      text_color: 0xF0EEE6
+                  - bar:
+                      id: pomo_bar
+                      x: 294
+                      y: 318
+                      width: 472
+                      height: 14
+                      radius: 7
+                      min_value: 0
+                      max_value: 100
+                      value: 0
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                      indicator:
+                        radius: 7
+                        bg_color: 0xD97757
                   - button:
-                      id: btn_off
-                      styles: card
-                      x: 536
-                      y: 228
-                      width: 248
-                      height: 200
+                      id: pomo_start
+                      styles: plain
+                      x: 294
+                      y: 342
+                      width: 300
+                      height: 80
+                      radius: 24
+                      bg_color: 0xD97757
+                      bg_opa: COVER
                       pressed:
-                        bg_color: 0xFF6B6B
-                      on_long_press:
-                        - homeassistant.action:
-                            action: button.press
-                            data:
-                              entity_id: ${pc_shutdown_entity}
-                        - script.execute:
-                            id: pc_message
-                            message: "Shutting down..."
+                        bg_color: 0xA85A40
+                      on_short_click:
+                        - lambda: 'id(pomo_running) = !id(pomo_running);'
+                        - script.execute: draw_pomo
                       widgets:
                         - label:
-                            align: TOP_MID
-                            y: 2
-                            text: "\U000F0425"
-                            text_font: icons_48
-                            text_color: 0xFF6B6B
+                            id: pomo_start_text
+                            align: CENTER
+                            text: "Start"
+                            text_font: montserrat_24
+                            text_color: 0x1F1E1D
+                  - button:
+                      id: pomo_reset
+                      styles: plain
+                      x: 606
+                      y: 342
+                      width: 160
+                      height: 80
+                      radius: 24
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                      pressed:
+                        bg_color: 0x55524B
+                      on_short_click:
+                        - lambda: |-
+                            id(pomo_running) = false;
+                            id(pomo_phase) = 0;
+                            id(pomo_left) = 1500;
+                            id(pomo_count) = 0;
+                            id(pomo_alert) = 0;
+                        - script.execute: draw_pomo
+                      widgets:
                         - label:
                             align: CENTER
-                            y: 24
-                            text: "Shut down"
-                            styles: title
-                        - label:
-                            align: BOTTOM_MID
-                            text: "Hold"
-                            styles: small
+                            text: "Reset"
+                            text_font: montserrat_24
+                            text_color: 0xF0EEE6
