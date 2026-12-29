@@ -55,7 +55,7 @@ If the AC ignores commands, check the aim and distance of the IR board first.
 Board: Waveshare ESP32-S3-Touch-LCD-4.3C, 800 x 480, 16 MB flash, 8 MB PSRAM. The 4.3 and 4.3B
 are different boards. ESPHome with LVGL. Everything goes through Home Assistant except Wake-on-LAN.
 
-Pages, changed by swiping: 1 Claude usage, 2 lamp and AC, 3 PC.
+Pages, changed by swiping: 1 Claude usage, 2 lamp and AC (temperature dial), 3 desk (PC, scenes, Pomodoro).
 
 Sections of `desk-panel.yaml`: 1 names to edit, 2 board pins (do not change), 3 data from
 Home Assistant and scripts, 4 screen design.
@@ -69,7 +69,12 @@ Decisions already made:
   so the widget starts with a still picture and the code switches frames of `pet_frames`.
 - **The pet is a pixel Claude mascot** (`pet.gif`, 19 frames, redrawn from the MIT-licensed LobeHub Claude Code icon). It walks while session usage is
   rising, rests for 5 minutes, then sleeps.
-- **Shut down needs a long press**, to avoid accidents.
+- **Page 3 has no sleep, lock or shut down.** The owner does those on the PC. Page 3 has Turn on (Wake-on-LAN), two scene buttons (Home Assistant scripts) and a Pomodoro timer that runs on the panel.
+- **All three pages use the warm Claude colors** (clay orange `0xD97757`, cream `0xF0EEE6`, warm charcoal `0x1F1E1D`).
+  Icons are Phosphor (thin outline, filled bulb for the lamp when on).
+- **Page 2 has a temperature dial** (LVGL arc). Dragging it must not change the page: `arc_until` makes
+  `swipe_page` ignore swipes for 0.6 s after a touch on the dial. Do not use a flag cleared on release:
+  `lv_indev_wait_release` discards the release event and the flag stays set forever.
 - Touch targets are at least 80 px, text at least 20 px. Avoid gradients: they show stripes.
 - Home Assistant must allow this device to perform actions (ESPHome integration, device options).
 
@@ -84,4 +89,5 @@ Do not suggest integrations that sign in to the Claude account from a third-part
 ## Not finished
 
 - `desk-panel.yaml`: `use_address` is commented out.
-- PC page: `pc_mac`, `pc_status_entity` and the three PC buttons are placeholders.
+- Page 3 needs these in Home Assistant: `binary_sensor.192_168_1_17` (Ping of the PC), and the scripts
+  `script.desk_focus` and `script.goodnight`. `pc_mac` is in `devices/secrets.yaml`.
