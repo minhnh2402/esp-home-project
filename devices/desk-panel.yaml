@@ -20,7 +20,10 @@ substitutions:
   scene_focus_entity: script.desk_focus
   scene_night_entity: script.goodnight
   # Fonts, downloaded once when ESPHome builds the firmware
-  icon_font: https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webfont.ttf
+  # Phosphor icons: thin outline (big), regular (small) and filled (lamp on)
+  icon_font_light: https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/light/Phosphor-Light.ttf
+  icon_font: https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/regular/Phosphor.ttf
+  icon_font_fill: https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/fill/Phosphor-Fill.ttf
   number_font: https://cdn.jsdelivr.net/npm/@expo-google-fonts/montserrat@0.4.2/600SemiBold/Montserrat_600SemiBold.ttf
 
 esphome:
@@ -486,10 +489,13 @@ script:
           condition:
             lambda: return id(lamp_state).state;
           then:
+            - lvgl.widget.update:
+                id: lamp_icon
+                text_font: icons_110_fill
             - lvgl.label.update:
                 id: lamp_icon
-                text: "\U000F06E8"
-                text_color: 0xFFC145
+                text: "\ue2dc"
+                text_color: 0xE8B04B
             - lvgl.label.update:
                 id: lamp_text
                 text: "On"
@@ -500,10 +506,13 @@ script:
                 then:
                   - lvgl.animation.start: anim_lamp
           else:
+            - lvgl.widget.update:
+                id: lamp_icon
+                text_font: icons_110
             - lvgl.label.update:
                 id: lamp_icon
-                text: "\U000F0336"
-                text_color: 0x7C89B0
+                text: "\ue2dc"
+                text_color: 0x6B6862
             - lvgl.label.update:
                 id: lamp_text
                 text: "Off"
@@ -678,20 +687,20 @@ image:
 
 font:
   - file: ${icon_font}
-    id: icons_28
-    size: 28
-    bpp: 4
-    glyphs: ["\U000F0674", "\U000F04B9", "\U000F0379"]
-  - file: ${icon_font}
     id: icons_48
-    size: 48
+    size: 56
     bpp: 4
-    glyphs: ["\U000F0425", "\U000F0374", "\U000F0415", "\U000F0594", "\U000F033E"]
-  - file: ${icon_font}
+    glyphs: ["\ue3da", "\ue32a", "\ue3d4", "\ue58e", "\ue330", "\ue47c"]
+  - file: ${icon_font_light}
     id: icons_110
     size: 110
     bpp: 4
-    glyphs: ["\U000F06E8", "\U000F0336", "\U000F001B", "\U000F0379"]
+    glyphs: ["\ue2dc", "\ue9f2", "\ue560"]
+  - file: ${icon_font_fill}
+    id: icons_110_fill
+    size: 110
+    bpp: 4
+    glyphs: ["\ue2dc"]
   - file: ${number_font}
     id: numbers_96
     size: 96
