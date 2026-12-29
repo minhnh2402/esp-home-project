@@ -19,8 +19,6 @@ substitutions:
   pc_sleep_entity: button.pc_sleep
   pc_lock_entity: button.pc_lock
   pc_shutdown_entity: button.pc_shutdown
-  # Page slide, in milliseconds (0 = no slide)
-  slide_time: "250"
   # Fonts, downloaded once when ESPHome builds the firmware
   icon_font: https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webfont.ttf
   number_font: https://cdn.jsdelivr.net/npm/@expo-google-fonts/montserrat@0.4.2/600SemiBold/Montserrat_600SemiBold.ttf
@@ -35,7 +33,7 @@ esp32:
   flash_size: 16MB
   framework:
     type: esp-idf
-    # Faster drawing, so swiping looks smoother
+    # Build for speed, so the screen draws faster
     advanced:
       compiler_optimization: PERF
       execute_from_psram: true
@@ -144,9 +142,6 @@ globals:
   - id: page            # 0 Claude, 1 room, 2 PC
     type: int
     initial_value: "0"
-  - id: swiping
-    type: bool
-    initial_value: "false"
   - id: last_session
     type: float
     initial_value: "-1"
@@ -312,10 +307,10 @@ interval:
             frame = 15 + step / 7 % 4;
             text = "Sleeping... tap to wake";
           }
-          // Draw only when page 1 is open and still
+          // Draw only when page 1 is open
           static int last_frame = -1, last_x = 0;
           static const char *last_text = nullptr;
-          if (id(swiping) || id(page) != 0) return;
+          if (id(page) != 0) return;
           if (frame != last_frame) {
             id(pet_frames).set_frame(frame);
             lv_image_set_src(id(pet), id(pet_frames).get_lv_image_dsc());
@@ -335,18 +330,28 @@ interval:
       - script.execute: draw_resets
 
 script:
-  # Pause all movement while the finger drags a page: more power for smooth swiping
-  - id: pause_motion
+  # A finger swipe: +1 = next page, -1 = previous page.
+  # The page changes at once: sliding the full screen is too slow on this board.
+  - id: swipe_page
+    parameters:
+      step: int
     then:
-      - lambda: 'id(swiping) = true;'
-      - lvgl.animation.stop: [anim_lamp, anim_breeze_1, anim_breeze_2, anim_breeze_3, anim_pc]
+      - lambda: 'lv_indev_wait_release(lv_indev_active());'   # a swipe never presses the button under it
+      - if:
+          condition:
+            lambda: return id(page) + step >= 0 && id(page) + step <= 2;
+          then:
+            - lvgl.animation.stop: [anim_lamp, anim_breeze_1, anim_breeze_2, anim_breeze_3, anim_pc]
+            - lvgl.tileview.select:
+                id: pager
+                row: 0
+                column: !lambda return id(page) + step;
+                animated: false
 
-  # Then move only what is on the page you can see
-  - id: resume_motion
-    mode: restart
+  # Move only what is on the page you can see
+  - id: start_motion
     then:
       - lambda: |-
-          id(swiping) = false;
           if (id(page) == 1) {
             id(draw_lamp)->execute();
             id(draw_ac)->execute();
@@ -426,7 +431,7 @@ script:
             - lvgl.widget.show: lamp_halo
             - if:
                 condition:
-                  lambda: return id(page) == 1 && !id(swiping);
+                  lambda: return id(page) == 1;
                 then:
                   - lvgl.animation.start: anim_lamp
           else:
@@ -464,7 +469,7 @@ script:
             - lvgl.widget.show: [breeze_1, breeze_2, breeze_3]
             - if:
                 condition:
-                  lambda: return id(page) == 1 && !id(swiping);
+                  lambda: return id(page) == 1;
                 then:
                   - lvgl.animation.start: [anim_breeze_1, anim_breeze_2, anim_breeze_3]
           else:
@@ -519,7 +524,7 @@ script:
             - lvgl.widget.hide: pc_moon
             - if:
                 condition:
-                  lambda: return id(page) == 2 && !id(swiping);
+                  lambda: return id(page) == 2;
                 then:
                   - lvgl.animation.start: anim_pc
           else:
@@ -715,22 +720,27 @@ lvgl:
     - id: main_page
       bg_color: 0x0B1020
       scrollable: false
+      on_swipe_left:
+        - script.execute:
+            id: swipe_page
+            step: 1
+      on_swipe_right:
+        - script.execute:
+            id: swipe_page
+            step: -1
       widgets:
-        # Three pages side by side. They follow your finger and snap into place.
+        # Three pages. Swiping switches between them (see swipe_page).
         - tileview:
             id: pager
             width: 800
             height: 480
             bg_opa: TRANSP
             scrollbar_mode: "OFF"
-            on_scroll_begin:
-              - script.execute: pause_motion
-            on_scroll_end:
-              - script.execute: resume_motion
+            scrollable: false
             on_value:
               - lambda: 'id(page) = tile == id(claude_tile) ? 0 : tile == id(room_tile) ? 1 : 2;'
               - script.execute: draw_dots
-              - script.execute: resume_motion
+              - script.execute: start_motion
             tiles:
               # ===== PAGE 1: CLAUDE =====
               - id: claude_tile
