@@ -12,9 +12,7 @@ esphome-iot/
 │   ├── secrets.yaml        # real secrets (git-ignored, you create it)
 │   ├── bedroom-ac.yaml     # ESP32 test board: LED + BOOT button
 │   ├── desk-panel.yaml     # ESP32-S3 4.3" touch panel: Claude usage, room, PC
-│   ├── pet.gif             # the panel's pixel cat
-│   ├── living-room-sensor.yaml
-│   └── garage-relay.yaml
+│   └── pet.gif             # the panel's pixel Claude mascot
 ├── common/                 # shared config, reused via `packages:`
 │   ├── base.yaml           # wifi, api, ota, logger, time, diagnostics
 │   ├── esp32.yaml          # ESP32 board settings
