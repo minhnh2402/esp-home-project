@@ -368,24 +368,30 @@ script:
           for (int i = 0; i < 3; i++) {
             bool here = i == id(page);
             lv_obj_set_width(dots[i], here ? 36 : 12);
-            lv_obj_set_style_bg_color(dots[i], lv_color_hex(here ? COLOR[i] : 0x2F3A62), 0);
+            lv_obj_set_style_bg_color(dots[i], lv_color_hex(here ? COLOR[i] : 0x4D4B46), 0);
           }
 
-  # Colored moon behind the cat: green = fine, amber = slow down, red = nearly at the limit
+  # Glow behind the mascot and the bars: orange = fine, amber = slow down, red = nearly at the limit
   - id: draw_claude
     then:
       - lambda: |-
           float s = id(claude_session).state, w = id(claude_week).state;
           float top = std::max(std::isnan(s) ? 0.0f : s, std::isnan(w) ? 0.0f : w);
           int mood = top >= 90 ? 2 : top >= 70 ? 1 : 0;
-          static const uint32_t FACE[] = {0x3DDC97, 0xFFC145, 0xFF6B6B};
+          static const uint32_t FACE[] = {0xD97757, 0xE8B04B, 0xE5534B};   // Claude orange, amber, red
           static const char *const TEXT[] = {"Feeling great", "Slow down a bit", "Almost at the limit"};
-          auto color = lv_color_hex(FACE[mood]);
-          lv_obj_set_style_bg_color(id(moon), color, 0);
+          lv_obj_set_style_bg_color(id(moon), lv_color_hex(FACE[mood]), 0);
           lv_label_set_text(id(mood_text), TEXT[mood]);
-          auto level = [](float v) { return lv_color_hex(v >= 90 ? 0xFF6B6B : v >= 70 ? 0xFFC145 : 0x3DDC97); };
+          auto level = [](float v) { return lv_color_hex(v >= 90 ? 0xE5534B : v >= 70 ? 0xE8B04B : 0xD97757); };
+          auto number = [](float v) { return lv_color_hex(v >= 90 ? 0xE5534B : v >= 70 ? 0xE8B04B : 0xF0EEE6); };
           lv_obj_set_style_bg_color(id(session_bar), level(s), LV_PART_INDICATOR);
           lv_obj_set_style_bg_color(id(week_bar), level(w), LV_PART_INDICATOR);
+          lv_obj_set_style_text_color(id(session_text), number(s), 0);
+          lv_obj_set_style_text_color(id(week_text), number(w), 0);
+          if (std::isnan(s)) lv_label_set_text(id(session_left_text), "");
+          else lv_label_set_text_fmt(id(session_left_text), "%.0f%% left", std::max(0.0f, 100 - s));
+          if (std::isnan(w)) lv_label_set_text(id(week_left_text), "");
+          else lv_label_set_text_fmt(id(week_left_text), "%.0f%% left", std::max(0.0f, 100 - w));
 
   # "Resets in 2h 10m" from Home Assistant's reset times (UTC)
   - id: draw_resets
@@ -623,6 +629,22 @@ lvgl:
     - id: small
       text_font: text_20
       text_color: 0xAAB4D6
+    - id: claude_card    # page 1: warm Claude colors
+      bg_color: 0x2B2A27
+      bg_opa: COVER
+      radius: 28
+      border_width: 2
+      border_color: 0x3E3C37
+      shadow_width: 0
+      pad_all: 18
+      text_color: 0xF0EEE6
+      text_font: montserrat_24
+    - id: claude_title
+      text_font: montserrat_24
+      text_color: 0xF0EEE6
+    - id: claude_small
+      text_font: text_20
+      text_color: 0xB0AEA5
     - id: plain          # invisible box or simple shape
       border_width: 0
       pad_all: 0
@@ -698,7 +720,7 @@ lvgl:
                 width: 36
                 height: 12
                 radius: 6
-                bg_color: 0xFF9A6B
+                bg_color: 0xD97757
             - obj:
                 id: dot_2
                 styles: plain
@@ -743,24 +765,35 @@ lvgl:
               - script.execute: start_motion
             tiles:
               # ===== PAGE 1: CLAUDE =====
+              # Colors: clay orange 0xD97757, cream 0xF0EEE6, warm gray 0xB0AEA5 on warm charcoal
               - id: claude_tile
                 row: 0
                 column: 0
                 dir: RIGHT
                 widgets:
+                  - obj:                            # warm background for this page only
+                      styles: plain
+                      clickable: false
+                      scrollable: false
+                      x: 0
+                      y: 0
+                      width: 800
+                      height: 480
+                      bg_color: 0x1F1E1D
+                      bg_opa: COVER
                   - obj:
-                      styles: card
+                      styles: claude_card
                       x: 16
                       y: 16
                       width: 308
                       height: 412
                       scrollable: false
-                      on_short_click:               # pet the cat: it wakes for a minute
+                      on_short_click:               # pet the mascot: it wakes for a minute
                         - lambda: |-
                             id(cat_happy) = 15;
                             id(cat_awake) = std::max(id(cat_awake), 460);
                       widgets:
-                        - obj:                      # moon, colored by usage
+                        - obj:                      # glow behind the mascot, colored by usage
                             id: moon
                             styles: plain
                             clickable: false
@@ -769,8 +802,8 @@ lvgl:
                             width: 204
                             height: 204
                             radius: 102
-                            bg_color: 0x7C89B0
-                            bg_opa: 45%
+                            bg_color: 0xD97757
+                            bg_opa: 24%
                         - obj:                      # floor
                             styles: plain
                             clickable: false
@@ -779,8 +812,8 @@ lvgl:
                             width: 268
                             height: 14
                             radius: 7
-                            bg_color: 0x2F3A62
-                        - obj:                      # shadow under the cat
+                            bg_color: 0x3E3C37
+                        - obj:                      # shadow under the mascot
                             id: pet_shadow
                             styles: plain
                             clickable: false
@@ -789,7 +822,7 @@ lvgl:
                             width: 120
                             height: 10
                             radius: 5
-                            bg_color: 0x0B1020
+                            bg_color: 0x161514
                         - image:
                             id: pet
                             src: pet_still
@@ -800,87 +833,122 @@ lvgl:
                             align: BOTTOM_MID
                             y: -30
                             text: "Waiting for data"
-                            styles: title
+                            styles: claude_title
                         - label:
                             id: work_text
                             align: BOTTOM_MID
                             text: "Connecting..."
-                            styles: small
+                            styles: claude_small
                   - obj:
-                      styles: card
+                      styles: claude_card
                       x: 336
                       y: 16
                       width: 448
                       height: 412
                       scrollable: false
+                  # ----- Session (5-hour limit) -----
                   - label:
                       x: 360
-                      y: 76
+                      y: 38
                       text: "Session"
-                      styles: title
+                      styles: claude_title
                   - label:
-                      id: session_reset_text
-                      styles: small
                       x: 360
-                      y: 110
-                      text: ""
+                      y: 72
+                      text: "5-hour limit"
+                      styles: claude_small
                   - label:
                       id: session_text
                       align: TOP_RIGHT
                       x: -40
-                      y: 76
+                      y: 36
                       text: "--"
                       text_font: montserrat_48
-                      text_color: 0xFFFFFF
+                      text_color: 0xF0EEE6
                   - bar:
                       id: session_bar
                       x: 360
-                      y: 150
+                      y: 122
                       width: 400
-                      height: 24
-                      radius: 12
+                      height: 28
+                      radius: 14
                       min_value: 0
                       max_value: 100
                       value: 0
-                      bg_color: 0x2A3354
+                      bg_color: 0x3E3C37
                       bg_opa: COVER
                       indicator:
-                        radius: 12
-                        bg_color: 0x3DDC97
+                        radius: 14
+                        bg_color: 0xD97757
                   - label:
+                      id: session_reset_text
+                      styles: claude_small
                       x: 360
-                      y: 248
-                      text: "This week"
-                      styles: title
-                  - label:
-                      id: week_reset_text
-                      styles: small
-                      x: 360
-                      y: 282
+                      y: 162
                       text: ""
+                  - label:
+                      id: session_left_text
+                      styles: claude_small
+                      align: TOP_RIGHT
+                      x: -40
+                      y: 162
+                      text: ""
+                  - obj:                            # divider
+                      styles: plain
+                      clickable: false
+                      x: 360
+                      y: 214
+                      width: 400
+                      height: 2
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                  # ----- Week (7-day limit) -----
+                  - label:
+                      x: 360
+                      y: 238
+                      text: "This week"
+                      styles: claude_title
+                  - label:
+                      x: 360
+                      y: 272
+                      text: "7-day limit"
+                      styles: claude_small
                   - label:
                       id: week_text
                       align: TOP_RIGHT
                       x: -40
-                      y: 248
+                      y: 236
                       text: "--"
                       text_font: montserrat_48
-                      text_color: 0xFFFFFF
+                      text_color: 0xF0EEE6
                   - bar:
                       id: week_bar
                       x: 360
                       y: 322
                       width: 400
-                      height: 24
-                      radius: 12
+                      height: 28
+                      radius: 14
                       min_value: 0
                       max_value: 100
                       value: 0
-                      bg_color: 0x2A3354
+                      bg_color: 0x3E3C37
                       bg_opa: COVER
                       indicator:
-                        radius: 12
-                        bg_color: 0x3DDC97
+                        radius: 14
+                        bg_color: 0xD97757
+                  - label:
+                      id: week_reset_text
+                      styles: claude_small
+                      x: 360
+                      y: 362
+                      text: ""
+                  - label:
+                      id: week_left_text
+                      styles: claude_small
+                      align: TOP_RIGHT
+                      x: -40
+                      y: 362
+                      text: ""
               # ===== PAGE 2: LAMP + AIR CONDITIONER =====
               - id: room_tile
                 row: 0
