@@ -260,6 +260,13 @@ sensor:
           text:
             format: "%.0f°"
             args: [x]
+      - if:
+          condition:
+            lambda: return (int32_t) (millis() - id(arc_until)) >= 0;
+          then:
+            - lvgl.arc.update:
+                id: ac_arc
+                value: !lambda return (int) x;
   - platform: homeassistant
     id: ac_room_temp
     entity_id: ${ac_entity}
@@ -382,17 +389,22 @@ script:
     parameters:
       step: int
     then:
-      - lambda: 'lv_indev_wait_release(lv_indev_active());'   # a swipe never presses the button under it
+      # Dragging the temperature dial is not a swipe. The timer ends by itself, so it can never get stuck.
       - if:
           condition:
-            lambda: return id(page) + step >= 0 && id(page) + step <= 2;
+            lambda: return (int32_t) (millis() - id(arc_until)) >= 0;
           then:
-            - lvgl.animation.stop: [anim_lamp, anim_breeze_1, anim_breeze_2, anim_breeze_3, anim_pc]
-            - lvgl.tileview.select:
-                id: pager
-                row: 0
-                column: !lambda return id(page) + step;
-                animated: false
+            - lambda: 'lv_indev_wait_release(lv_indev_active());'   # a swipe never presses the button under it
+            - if:
+                condition:
+                  lambda: return id(page) + step >= 0 && id(page) + step <= 2;
+                then:
+                  - lvgl.animation.stop: [anim_lamp, anim_breeze_1, anim_breeze_2, anim_breeze_3, anim_pc]
+                  - lvgl.tileview.select:
+                      id: pager
+                      row: 0
+                      column: !lambda return id(page) + step;
+                      animated: false
 
   # Move only what is on the page you can see
   - id: start_motion
@@ -508,13 +520,22 @@ script:
             if (m == "heat_cool") return std::string("Auto");
             if (!m.empty()) m[0] = toupper(m[0]);
             return m;
+      # Color follows the mode: blue cool, orange heat, kraft dry, green fan, amber auto, gray off
+      - lambda: |-
+          std::string m = id(ac_mode).state;
+          bool on = !(m.empty() || m == "off" || m == "unavailable" || m == "unknown");
+          uint32_t c = 0x6B6862;
+          if (on) c = m == "cool" ? 0x6A9BCC : m == "heat" ? 0xD97757 : m == "dry" ? 0xD4A27F : m == "fan_only" ? 0x788C5D : 0xE8B04B;
+          lv_obj_set_style_arc_color(id(ac_arc), lv_color_hex(c), LV_PART_INDICATOR);
+          lv_obj_set_style_text_color(id(ac_icon), lv_color_hex(c), 0);
+          lv_obj_set_style_text_color(id(ac_temp_text), lv_color_hex(on ? 0xF0EEE6 : 0x6B6862), 0);
+          lv_obj_set_style_bg_color(id(breeze_1), lv_color_hex(c), 0);
+          lv_obj_set_style_bg_color(id(breeze_2), lv_color_hex(c), 0);
+          lv_obj_set_style_bg_color(id(breeze_3), lv_color_hex(c), 0);
       - if:
           condition:
             lambda: 'auto m = id(ac_mode).state; return !(m.empty() || m == "off" || m == "unavailable" || m == "unknown");'
           then:
-            - lvgl.label.update:
-                id: ac_icon
-                text_color: 0x4FD1FF
             - lvgl.widget.update:
                 id: ac_power
                 state:
@@ -526,15 +547,27 @@ script:
                 then:
                   - lvgl.animation.start: [anim_breeze_1, anim_breeze_2, anim_breeze_3]
           else:
-            - lvgl.label.update:
-                id: ac_icon
-                text_color: 0x7C89B0
             - lvgl.widget.update:
                 id: ac_power
                 state:
                   checked: false
             - lvgl.animation.stop: [anim_breeze_1, anim_breeze_2, anim_breeze_3]
             - lvgl.widget.hide: [breeze_1, breeze_2, breeze_3]
+
+  # Dial moved: send the temperature when it has stopped moving for 0.7 s
+  - id: ac_release
+    mode: restart
+    then:
+      - delay: 700ms
+      - if:
+          condition:
+            lambda: return !std::isnan(id(ac_target));
+          then:
+            - homeassistant.action:
+                action: climate.set_temperature
+                data:
+                  entity_id: ${ac_entity}
+                  temperature: !lambda return to_string((int) id(ac_target));
 
   # Show the new temperature at once, send it when you stop tapping
   - id: change_temp
@@ -554,6 +587,9 @@ script:
                 text:
                   format: "%.0f°"
                   args: [id(ac_target)]
+            - lvgl.arc.update:
+                id: ac_arc
+                value: !lambda return (int) id(ac_target);
             - delay: 700ms
             - homeassistant.action:
                 action: climate.set_temperature
@@ -1023,16 +1059,26 @@ lvgl:
                 column: 1
                 dir: HOR
                 widgets:
+                  - obj:                            # warm background, same as pages 1 and 3
+                      styles: plain
+                      clickable: false
+                      scrollable: false
+                      x: 0
+                      y: 0
+                      width: 800
+                      height: 480
+                      bg_color: 0x1F1E1D
+                      bg_opa: COVER
                   - button:
                       id: lamp_card
-                      styles: card
+                      styles: claude_card
                       x: 16
                       y: 16
                       width: 248
                       height: 412
                       checked:
-                        bg_color: 0x39301F
-                        border_color: 0xFFC145
+                        bg_color: 0x3A3226
+                        border_color: 0xE8B04B
                       on_short_click:
                         - homeassistant.action:
                             action: light.toggle
@@ -1049,106 +1095,155 @@ lvgl:
                             width: 158
                             height: 158
                             radius: 100
-                            bg_color: 0xFFC145
+                            bg_color: 0xE8B04B
                             bg_opa: 28%
                         - label:
                             id: lamp_icon
                             align: CENTER
                             y: -46
-                            text: "\U000F0336"
+                            text: "\ue2dc"
                             text_font: icons_110
-                            text_color: 0x7C89B0
+                            text_color: 0x6B6862
                         - label:
                             align: BOTTOM_MID
                             y: -34
                             text: "Lamp"
-                            styles: title
+                            styles: claude_title
                         - label:
                             id: lamp_text
                             align: BOTTOM_MID
                             text: "--"
-                            styles: small
+                            styles: claude_small
                   - obj:
-                      styles: card
+                      styles: claude_card
                       x: 276
                       y: 16
                       width: 508
                       height: 412
                       scrollable: false
                   - label:
+                      x: 296
+                      y: 32
+                      text: "Air conditioner"
+                      styles: claude_title
+                  - label:
                       id: ac_icon
-                      x: 306
-                      y: 84
-                      text: "\U000F001B"
+                      x: 300
+                      y: 70
+                      text: "\ue9f2"
                       text_font: icons_110
-                      text_color: 0x7C89B0
+                      text_color: 0x6B6862
                   - obj:
                       id: breeze_1
                       hidden: true
-                      x: 330
-                      y: 186
+                      x: 324
+                      y: 184
                       width: 8
                       height: 34
                       radius: 4
                       border_width: 0
-                      bg_color: 0x4FD1FF
+                      bg_color: 0x6A9BCC
                   - obj:
                       id: breeze_2
                       hidden: true
-                      x: 357
-                      y: 186
+                      x: 351
+                      y: 184
                       width: 8
                       height: 34
                       radius: 4
                       border_width: 0
-                      bg_color: 0x4FD1FF
+                      bg_color: 0x6A9BCC
                   - obj:
                       id: breeze_3
                       hidden: true
-                      x: 384
-                      y: 186
+                      x: 378
+                      y: 184
                       width: 8
                       height: 34
                       radius: 4
                       border_width: 0
-                      bg_color: 0x4FD1FF
-                  - label:
-                      x: 440
-                      y: 56
-                      text: "Air conditioner"
-                      styles: title
+                      bg_color: 0x6A9BCC
                   - label:
                       id: ac_mode_text
-                      x: 440
-                      y: 90
+                      x: 296
+                      y: 262
                       text: "--"
-                      styles: small
-                  - label:
-                      id: ac_temp_text
-                      x: 436
-                      y: 130
-                      width: 200
-                      text: "--"
-                      text_font: numbers_96
-                      text_color: 0xFFFFFF
+                      styles: claude_title
                   - label:
                       id: ac_room_text
-                      x: 440
-                      y: 240
+                      x: 296
+                      y: 298
                       text: ""
-                      styles: small
+                      styles: claude_small
+                  # ----- Temperature dial: drag the knob around the arc -----
+                  - arc:
+                      id: ac_arc
+                      x: 470
+                      y: 60
+                      width: 300
+                      height: 300
+                      min_value: ${ac_min}
+                      max_value: ${ac_max}
+                      value: 24
+                      start_angle: 135
+                      end_angle: 45
+                      adjustable: true
+                      bg_opa: TRANSP
+                      border_width: 0
+                      pad_all: 0
+                      arc_color: 0x3E3C37
+                      arc_width: 24
+                      arc_rounded: true
+                      indicator:
+                        arc_color: 0x6B6862
+                        arc_width: 24
+                        arc_rounded: true
+                      knob:
+                        bg_color: 0xF0EEE6
+                        bg_opa: COVER
+                        pad_all: 4
+                      on_press:
+                        - lambda: 'id(arc_until) = millis() + 600;'
+                      on_value:                       # sent 0.7 s after the last move (a lost "finger up" cannot stop it)
+                        - lambda: |-
+                            id(ac_target) = (float) x;
+                            id(arc_until) = millis() + 600;
+                        - lvgl.label.update:
+                            id: ac_temp_text
+                            text:
+                              format: "%.0f°"
+                              args: ['(float) x']
+                        - script.execute: ac_release
+                  - label:
+                      id: ac_temp_text
+                      x: 510
+                      y: 150
+                      width: 220
+                      text_align: CENTER
+                      text: "--"
+                      text_font: numbers_96
+                      text_color: 0x6B6862
+                  - label:
+                      x: 510
+                      y: 268
+                      width: 220
+                      text_align: CENTER
+                      text: "Target"
+                      styles: claude_small
                   - button:
                       id: ac_power
-                      styles: tab
-                      x: 680
-                      y: 50
+                      styles: plain
+                      x: 294
+                      y: 340
                       width: 80
                       height: 80
                       radius: 40
-                      bg_color: 0x2F3A62
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
+                      text_color: 0xF0EEE6
                       checked:
-                        bg_color: 0x4FD1FF
-                        text_color: 0x0B1020
+                        bg_color: 0xD97757
+                        text_color: 0x1F1E1D
                       on_short_click:
                         - homeassistant.action:
                             action: climate.toggle
@@ -1157,18 +1252,19 @@ lvgl:
                       widgets:
                         - label:
                             align: CENTER
-                            text: "\U000F0425"
+                            text: "\ue3da"
                             text_font: icons_48
                   - button:
-                      styles: tab
-                      x: 300
-                      y: 316
-                      width: 224
-                      height: 84
-                      radius: 28
-                      bg_color: 0x2F3A62
+                      styles: plain
+                      x: 500
+                      y: 340
+                      width: 80
+                      height: 80
+                      radius: 40
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
                       pressed:
-                        bg_color: 0x4FD1FF
+                        bg_color: 0xD97757
                       on_short_click:
                         - script.execute:
                             id: change_temp
@@ -1176,19 +1272,20 @@ lvgl:
                       widgets:
                         - label:
                             align: CENTER
-                            text: "\U000F0374"
+                            text: "\ue32a"
                             text_font: icons_48
-                            text_color: 0xFFFFFF
+                            text_color: 0xF0EEE6
                   - button:
-                      styles: tab
-                      x: 536
-                      y: 316
-                      width: 224
-                      height: 84
-                      radius: 28
-                      bg_color: 0x2F3A62
+                      styles: plain
+                      x: 660
+                      y: 340
+                      width: 80
+                      height: 80
+                      radius: 40
+                      bg_color: 0x3E3C37
+                      bg_opa: COVER
                       pressed:
-                        bg_color: 0x4FD1FF
+                        bg_color: 0xD97757
                       on_short_click:
                         - script.execute:
                             id: change_temp
@@ -1196,10 +1293,10 @@ lvgl:
                       widgets:
                         - label:
                             align: CENTER
-                            text: "\U000F0415"
+                            text: "\ue3d4"
                             text_font: icons_48
-                            text_color: 0xFFFFFF
-              # ===== PAGE 3: PC =====
+                            text_color: 0xF0EEE6
+              # ===== PAGE 3: DESK (PC + scenes + Pomodoro) =====
               - id: pc_tile
                 row: 0
                 column: 2
