@@ -1,0 +1,87 @@
+# ESPHome smart home project
+
+ESPHome configs for the devices in one home, controlled through Home Assistant.
+Builds run on the owner's Linux PC, not in the Home Assistant add-on.
+
+## Working with the owner
+
+- Correct the grammar of each question first, then answer in simple, natural English.
+- Explain first. Change files only when asked to.
+
+## Commands
+
+```bash
+source .venv/bin/activate                              # always first
+./scripts/build-all.sh --check                         # validate every device
+./scripts/flash.sh desk-panel --no-logs                # flash over Wi-Fi, then stop
+./scripts/flash.sh desk-panel /dev/ttyACM0 --no-logs   # flash over USB, then stop
+```
+
+Always pass `--no-logs`. Without it the script follows the device log and never ends.
+
+## Order of work
+
+1. Edit.
+2. Run `./scripts/build-all.sh --check`. Do not flash if it fails.
+3. Ask before flashing. Flash only the device that changed.
+4. Ask the owner what the real device shows. A passing check does not prove that it works.
+5. Commit after the owner confirms. Ask before pushing.
+
+## Rules
+
+- This repository is public. Never commit or print `devices/secrets.yaml`, Wi-Fi passwords,
+  API keys or the Claude usage webhook ID. New secrets go in `secrets.example.yaml` as placeholders.
+- Keep the ESPHome version in `requirements.txt` unless asked to change it.
+- Never remove `wifi:`, `api:` or `ota:` from a device. Without them it needs a USB cable to recover.
+- Device names do not resolve on this PC (mDNS fails). Wi-Fi flashing needs `use_address`
+  and a reserved IP address in the router.
+
+## Devices
+
+| File | What it is | Home Assistant entity |
+|---|---|---|
+| `bedroom-light.yaml` | Two-relay board: "Ceiling Light" and "Desk Lamp" | check in Home Assistant |
+| `bedroom-ac.yaml` | Infrared control of the AC, `ballu` protocol | `climate.bedroom_ac` |
+| `desk-panel.yaml` | Touch panel, see below | none |
+
+The lamp button on the desk panel controls `light.tube_light`. That is a separate Home Assistant
+device (a switch shown as a light), not one of the files here.
+
+Infrared is one-way: Home Assistant shows the last command, not the AC's real state.
+If the AC ignores commands, check the aim and distance of the IR board first.
+
+## Desk panel
+
+Board: Waveshare ESP32-S3-Touch-LCD-4.3C, 800 x 480, 16 MB flash, 8 MB PSRAM. The 4.3 and 4.3B
+are different boards. ESPHome with LVGL. Everything goes through Home Assistant except Wake-on-LAN.
+
+Pages, changed by swiping: 1 Claude usage, 2 lamp and AC, 3 PC.
+
+Sections of `desk-panel.yaml`: 1 names to edit, 2 board pins (do not change), 3 data from
+Home Assistant and scripts, 4 screen design.
+
+Decisions already made:
+
+- **Pages change instantly.** Sliding the full screen lagged on the real board, because it has no
+  graphics chip. Do not bring back slide animations or a scrolling tileview.
+- **Animations run only on the visible page** (`start_motion`, `swipe_page`).
+- **`pet_still` is needed.** ESPHome cannot use an animated image directly as a widget's `src`,
+  so the widget starts with a still picture and the code switches frames of `pet_frames`.
+- **The pet is an original pixel cat** (`pet.gif`, 19 frames). It walks while session usage is
+  rising, rests for 5 minutes, then sleeps.
+- **Shut down needs a long press**, to avoid accidents.
+- Touch targets are at least 80 px, text at least 20 px. Avoid gradients: they show stripes.
+- Home Assistant must allow this device to perform actions (ESPHome integration, device options).
+
+## Claude usage on page 1
+
+Claude Code's status line runs `~/.claude/claude-usage.py` (Linux) or `claude-usage.ps1` (Windows).
+The script posts the numbers to a Home Assistant webhook, which fills four sensors:
+`sensor.claude_usage_session_usage`, `..._session_reset_time`, `..._week_usage`, `..._weekly_reset_time`.
+
+Do not suggest integrations that sign in to the Claude account from a third-party tool.
+
+## Not finished
+
+- `desk-panel.yaml`: `use_address` is commented out.
+- PC page: `pc_mac`, `pc_status_entity` and the three PC buttons are placeholders.
