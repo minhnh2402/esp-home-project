@@ -75,6 +75,11 @@ Decisions already made:
 - **Page 2 has a temperature dial** (LVGL arc). Dragging it must not change the page: `arc_until` makes
   `swipe_page` ignore swipes for 0.6 s after a touch on the dial. Do not use a flag cleared on release:
   `lv_indev_wait_release` discards the release event and the flag stays set forever.
+- **Idle clock and night dimming.** After `idle_timeout` without a touch, `show_clock` covers the screen with a
+  clock (layer `clock_overlay`) and lowers the backlight. A touch, or a finished Pomodoro phase, calls `wake_screen`.
+  Brightness levels and the night hours are substitutions at the top of `desk-panel.yaml`. While `screen_idle`
+  is true, nothing else animates.
+  After `screen_off_after` seconds without a touch the backlight turns off (`screen_off`) and the clock texts are hidden, because the board glows a little at 0%; a touch wakes it.
 - Touch targets are at least 80 px, text at least 20 px. Avoid gradients: they show stripes.
 - Home Assistant must allow this device to perform actions (ESPHome integration, device options).
 

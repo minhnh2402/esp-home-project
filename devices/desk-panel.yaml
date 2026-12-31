@@ -19,6 +19,15 @@ substitutions:
   # Scene buttons on page 3: Home Assistant scripts that you create
   scene_focus_entity: script.desk_focus
   scene_night_entity: script.goodnight
+  # Idle clock and night dimming (hours 0-23, in Home Assistant's time zone; brightness in percent)
+  idle_timeout: 60s               # the clock appears
+  screen_off_after: "120"          # seconds without a touch: the backlight turns off
+  night_start: "22"
+  night_end: "7"
+  bright_day: "100"
+  bright_night: "30"
+  bright_idle_day: "40"
+  bright_idle_night: "6"
   # Fonts, downloaded once when ESPHome builds the firmware
   # Phosphor icons: thin outline (big), regular (small) and filled (lamp on)
   icon_font_light: https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.1/src/light/Phosphor-Light.ttf
@@ -140,6 +149,8 @@ touchscreen:
 time:
   - platform: homeassistant
     id: ha_time
+    on_time_sync:
+      - script.execute: apply_backlight
 
 globals:
   - id: page            # 0 Claude, 1 room, 2 PC
@@ -183,6 +194,12 @@ globals:
   - id: pomo_count     # focus sessions finished
     type: int
     initial_value: "0"
+  - id: screen_idle    # the clock is showing and the backlight is low
+    type: bool
+    initial_value: "false"
+  - id: screen_off     # the backlight is off (a touch wakes it)
+    type: bool
+    initial_value: "false"
   - id: arc_until      # until this time (ms) swipes are ignored: a finger is on the temperature dial
     type: uint32_t
     initial_value: "0"
@@ -339,7 +356,7 @@ interval:
           // Draw only when page 1 is open
           static int last_frame = -1, last_x = 0;
           static const char *last_text = nullptr;
-          if (id(page) != 0) return;
+          if (id(page) != 0 || id(screen_idle)) return;
           if (frame != last_frame) {
             id(pet_frames).set_frame(frame);
             lv_image_set_src(id(pet), id(pet_frames).get_lv_image_dsc());
@@ -373,6 +390,11 @@ interval:
           id(pomo_alert) = 8;
       - if:
           condition:
+            lambda: return id(pomo_alert) == 8;
+          then:
+            - script.execute: wake_screen             # a finished phase wakes the clock
+      - if:
+          condition:
             lambda: return id(pomo_alert) == 8 && id(page) != 2;
           then:
             - lvgl.tileview.select:             # show the timer when a phase ends
@@ -381,6 +403,15 @@ interval:
                 column: 2
                 animated: false
       - script.execute: draw_pomo
+      - script.execute: draw_clock
+      - lambda: |-                                  # no touch for ${screen_off_after} s: turn the screen off
+          if (id(screen_idle) && !id(screen_off) && lv_display_get_inactive_time(nullptr) >= ${screen_off_after} * 1000UL) {
+            id(screen_off) = true;
+            id(apply_backlight)->execute();
+          }
+  - interval: 60s                                   # night starts and ends by the clock
+    then:
+      - script.execute: apply_backlight
   - interval: 30s
     then:
       - script.execute: draw_resets
@@ -408,6 +439,73 @@ script:
                       row: 0
                       column: !lambda return id(page) + step;
                       animated: false
+
+  # Idle: show the big clock and lower the backlight. Only the clock draws, nothing else moves.
+  - id: show_clock
+    then:
+      - lambda: 'id(screen_idle) = true;'
+      - lvgl.animation.stop: [anim_lamp, anim_breeze_1, anim_breeze_2, anim_breeze_3, anim_pc]
+      - script.execute: draw_clock
+      - lvgl.widget.show: clock_overlay
+      - script.execute: apply_backlight
+
+  # Touch (or a finished Pomodoro phase): hide the clock, restore the backlight and the motion
+  - id: wake_screen
+    then:
+      - if:
+          condition:
+            lambda: return id(screen_idle);
+          then:
+            - lambda: |-
+                id(screen_idle) = false;
+                id(screen_off) = false;
+            - lvgl.widget.hide: clock_overlay
+            - script.execute: apply_backlight
+            - script.execute: start_motion
+
+  - id: draw_clock
+    then:
+      - lambda: |-
+          if (!id(screen_idle) || id(screen_off)) return;
+          auto now = id(ha_time).now();
+          if (!now.is_valid()) return;
+          lv_label_set_text(id(clock_time), now.strftime("%H:%M").c_str());
+          lv_label_set_text(id(clock_date), now.strftime("%A, %d %B").c_str());
+          if (id(pomo_running)) {
+            static const char *const NAME[] = {"Focus", "Short break", "Long break"};
+            lv_label_set_text_fmt(id(clock_info), "%s  %02d:%02d", NAME[id(pomo_phase)], id(pomo_left) / 60, id(pomo_left) % 60);
+          } else {
+            float s = id(claude_session).state, w = id(claude_week).state;
+            if (std::isnan(s) || std::isnan(w)) lv_label_set_text(id(clock_info), "");
+            else lv_label_set_text_fmt(id(clock_info), "Claude: session %.0f%% - week %.0f%%", s, w);
+          }
+
+  # Brightness: full by day, lower at night, and lower still while the clock shows
+  - id: apply_backlight
+    then:
+      - lambda: |-
+          // Off: also hide the texts, so only black is left even if the backlight glows a little
+          for (lv_obj_t *w : {id(clock_time), id(clock_date), id(clock_info)}) {
+            if (id(screen_off)) lv_obj_add_flag(w, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(w, LV_OBJ_FLAG_HIDDEN);
+          }
+          if (id(screen_off)) {
+            ESP_LOGI("screen", "screen off");
+            auto off = id(backlight).turn_off();
+            off.set_transition_length(800);
+            off.perform();
+            return;
+          }
+          auto now = id(ha_time).now();
+          int h = now.is_valid() ? now.hour : 12;
+          int ns = ${night_start}, ne = ${night_end};
+          bool night = ns > ne ? (h >= ns || h < ne) : (h >= ns && h < ne);
+          int pct = id(screen_idle) ? (night ? ${bright_idle_night} : ${bright_idle_day})
+                                    : (night ? ${bright_night} : ${bright_day});
+          auto call = id(backlight).turn_on();
+          call.set_brightness(pct / 100.0f);
+          call.set_transition_length(800);
+          call.perform();
 
   # Move only what is on the page you can see
   - id: start_motion
@@ -640,7 +738,7 @@ script:
   - id: draw_pomo
     then:
       - lambda: |-
-          if (id(page) != 2) return;
+          if (id(page) != 2 || id(screen_idle)) return;
           static const uint32_t COLOR[] = {0xD97757, 0x788C5D, 0x6A9BCC};   // focus, short break, long break
           static const char *const NAME[] = {"Focus", "Short break", "Long break"};
           static const int TOTAL[] = {1500, 300, 900};
@@ -707,6 +805,11 @@ font:
     bpp: 4
     glyphs: "0123456789-°:"
   - file: ${number_font}
+    id: clock_font
+    size: 190
+    bpp: 4
+    glyphs: "0123456789:-"
+  - file: ${number_font}
     id: text_20
     size: 20
     bpp: 4
@@ -716,6 +819,10 @@ font:
 lvgl:
   id: ui
   buffer_size: 12%
+  on_idle:
+    timeout: ${idle_timeout}
+    then:
+      - script.execute: show_clock
   style_definitions:
     - id: card
       bg_color: 0x182042
@@ -850,6 +957,41 @@ lvgl:
                 height: 12
                 radius: 6
                 bg_color: 0x2F3A62
+      - obj:                                # idle clock: covers everything, a touch wakes the panel
+          id: clock_overlay
+          hidden: true
+          styles: plain
+          x: 0
+          y: 0
+          width: 800
+          height: 480
+          bg_color: 0x141413
+          bg_opa: COVER
+          scrollable: false
+          on_press:
+            - script.execute: wake_screen
+          widgets:
+            - label:
+                id: clock_time
+                align: CENTER
+                y: -50
+                text: "--:--"
+                text_font: clock_font
+                text_color: 0xF0EEE6
+            - label:
+                id: clock_date
+                align: CENTER
+                y: 92
+                text: ""
+                text_font: montserrat_32
+                text_color: 0xB0AEA5
+            - label:
+                id: clock_info
+                align: CENTER
+                y: 154
+                text: ""
+                text_font: montserrat_24
+                text_color: 0xD97757
 
   pages:
     - id: main_page
